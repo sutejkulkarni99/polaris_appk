@@ -1,0 +1,125 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/rootContainer"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/bg_day">
+
+    <!-- Container shifted ±3dp every 15m for OLED burn-in protection -->
+    <FrameLayout
+        android:id="@+id/driftContainer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent">
+
+        <include
+            android:id="@+id/clockInclude"
+            layout="@layout/view_clock" />
+
+        <include
+            android:id="@+id/weatherInclude"
+            layout="@layout/view_weather" />
+    </FrameLayout>
+
+    <!-- Subtle 1.5dp bottom cycle progress thread -->
+    <FrameLayout
+        android:id="@+id/cycleThread"
+        android:layout_width="match_parent"
+        android:layout_height="2dp"
+        android:layout_gravity="bottom"
+        android:background="#0BFFFFFF">
+
+        <View
+            android:id="@+id/cycleFill"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:background="#40FFFFFF" />
+    </FrameLayout>
+
+    <!-- Subtle top handle pull/tap target -->
+    <FrameLayout
+        android:id="@+id/handleTouchArea"
+        android:layout_width="140dp"
+        android:layout_height="36dp"
+        android:layout_gravity="top|center_horizontal"
+        android:paddingTop="7dp">
+
+        <View
+            android:id="@+id/handleBar"
+            android:layout_width="48dp"
+            android:layout_height="4dp"
+            android:layout_gravity="top|center_horizontal"
+            android:background="@drawable/bg_handle" />
+    </FrameLayout>
+
+    <!-- Top-left non-overlapping status / offline / overheat badge -->
+    <TextView
+        android:id="@+id/topLeftBadge"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|start"
+        android:layout_marginStart="14dp"
+        android:layout_marginTop="10dp"
+        android:background="@drawable/bg_badge_subtle"
+        android:fontFamily="monospace"
+        android:paddingStart="11dp"
+        android:paddingTop="5dp"
+        android:paddingEnd="11dp"
+        android:paddingBottom="5dp"
+        android:textColor="@color/fg_muted"
+        android:textSize="11sp"
+        android:visibility="gone" />
+
+    <!-- Top-right service-down / thermal alert pill -->
+    <TextView
+        android:id="@+id/topRightAlert"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|end"
+        android:layout_marginTop="10dp"
+        android:layout_marginEnd="14dp"
+        android:background="@drawable/bg_badge_err"
+        android:fontFamily="monospace"
+        android:paddingStart="11dp"
+        android:paddingTop="5dp"
+        android:paddingEnd="11dp"
+        android:paddingBottom="5dp"
+        android:textColor="@color/danger_text"
+        android:textSize="11sp"
+        android:visibility="gone" />
+
+    <!-- Optional Immich Frame slideshow overlay -->
+    <FrameLayout
+        android:id="@+id/slideshowOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/bg_night"
+        android:visibility="gone">
+
+        <WebView
+            android:id="@+id/slideshowWebView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <View
+            android:id="@+id/slideshowTouchScrim"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@android:color/transparent" />
+
+        <TextView
+            android:id="@+id/slideshowHint"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|center_horizontal"
+            android:layout_marginBottom="20dp"
+            android:background="@drawable/bg_badge_subtle"
+            android:paddingStart="16dp"
+            android:paddingTop="7dp"
+            android:paddingEnd="16dp"
+            android:paddingBottom="7dp"
+            android:text="@string/tap_to_return"
+            android:textColor="@color/fg_soft"
+            android:textSize="13sp" />
+    </FrameLayout>
+
+</FrameLayout>

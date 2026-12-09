@@ -1,0 +1,635 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Terra Chronograph</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Outfit:wght@300;400;500;600&family=Plus+Jakarta+Sans:wght@400;500&display=swap">
+<style>
+  :root {
+    --bg: #030407;
+    --fg: #F4F2EC;
+    --fg-soft: #C6C3BA;
+    --mt: #858B97;
+    --amber: #EAB354;
+    --amber-soft: rgba(234, 179, 84, 0.16);
+    --sky: #74B9FF;
+    --rd: #F87171;
+    --line: rgba(255, 255, 255, 0.085);
+    --land-night: #121620;
+    --land-day: #272F40;
+    --land-stroke: rgba(255, 255, 255, 0.08);
+    --lume: #DDD0AA;
+    --sheet: rgba(11, 13, 18, 0.97);
+    --ease: cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; user-select: none; }
+  html, body {
+    height: 100%; width: 100%; max-width: 100vw; background: var(--bg); color: var(--fg);
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif; overflow: hidden;
+    -webkit-font-smoothing: antialiased; transition: background 1.4s ease;
+  }
+  button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+  button:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+
+  #app {
+    position: fixed; inset: 0;
+    display: flex; flex-direction: column; justify-content: space-between;
+    padding: clamp(12px, 3.6vh, 22px) clamp(16px, 3vw, 28px);
+    gap: clamp(8px, 2vh, 14px);
+    transition: transform 60s linear;
+  }
+
+  /* ---- Quiet Top Meta Line ---- */
+  #topRow {
+    display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+    font-size: clamp(11.5px, 2.8vh, 13.5px); color: var(--mt);
+    padding-bottom: clamp(5px, 1.4vh, 8px);
+    border-bottom: 1px solid var(--line);
+  }
+  #locWhisper { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--fg-soft); }
+  #locWhisper strong { color: var(--amber); font-weight: 500; }
+  #date { font-family: 'JetBrains Mono', monospace; font-size: clamp(11px, 2.6vh, 13px); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+  /* ---- Main Asymmetric Stage ---- */
+  #stage {
+    flex: 1; min-height: 0;
+    display: grid; grid-template-columns: minmax(0, 0.88fr) minmax(0, 1.55fr);
+    gap: clamp(14px, 2.8vw, 28px);
+    align-items: stretch;
+  }
+
+  /* Left: Local Time, Focus Desk Timer & World Clocks */
+  #leftCol {
+    display: flex; flex-direction: column; justify-content: space-between;
+    min-width: 0; min-height: 0;
+  }
+
+  #clockZone { cursor: pointer; min-width: 0; }
+  #clockRow { display: flex; align-items: baseline; gap: 8px; line-height: 0.88; }
+  #clock {
+    font-family: 'Outfit', system-ui, sans-serif;
+    font-size: clamp(46px, 19vh, 88px); font-weight: 400; letter-spacing: -0.04em;
+    font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
+  #clock .c { color: var(--amber); font-weight: 300; }
+  #secBox { display: flex; flex-direction: column; gap: 4px; }
+  #sec { font-family: 'JetBrains Mono', monospace; font-size: clamp(13px, 3.6vh, 18px); color: var(--amber); font-variant-numeric: tabular-nums; }
+  #secTrack { width: 28px; height: 2px; background: var(--line); border-radius: 2px; overflow: hidden; }
+  #secTrack i { display: block; height: 100%; background: var(--amber); transition: width 0.25s linear; }
+
+  /* Subtle Focus Timer Trigger / Active Countdown */
+  #focusBar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    margin-top: clamp(6px, 1.5vh, 10px);
+    padding: 5px 0;
+    border-top: 1px solid var(--line); border-bottom: 1px solid var(--line);
+    font-family: 'JetBrains Mono', monospace; font-size: clamp(11px, 2.6vh, 12.5px);
+    color: var(--mt);
+  }
+  #focusBtn {
+    display: inline-flex; align-items: center; gap: 6px;
+    color: var(--fg-soft); transition: color 0.15s; min-height: 28px;
+  }
+  #focusBtn:hover { color: var(--amber); }
+  #focusBtn.active { color: var(--amber); font-weight: 500; }
+  #focusReset { color: var(--mt); font-size: 11px; min-height: 28px; padding: 0 4px; display: none; }
+  #focusReset.show { display: inline-block; }
+
+  /* World Clocks Stack */
+  #worldList { display: flex; flex-direction: column; gap: clamp(4px, 1.1vh, 8px); }
+  .wc {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 4px 0; cursor: pointer; text-align: left; width: 100%;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.045);
+  }
+  .wc:last-child { border-bottom: 0; }
+  .wc-l { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .wc-orb { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+  .wc-orb.day { background: var(--amber); box-shadow: 0 0 6px rgba(234, 179, 84, 0.45); }
+  .wc-orb.night { background: #334155; border: 1px solid #64748B; }
+  .wc-city { font-size: clamp(12.5px, 3.1vh, 15px); font-weight: 500; color: var(--fg-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .wc-off { font-family: 'JetBrains Mono', monospace; font-size: clamp(10.5px, 2.3vh, 11.5px); color: var(--mt); }
+  .wc-time { font-family: 'JetBrains Mono', monospace; font-size: clamp(13px, 3.4vh, 16px); font-weight: 500; color: var(--fg); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+  /* Right: Live Solar Daylight Map */
+  #mapWrap {
+    position: relative; min-width: 0; min-height: 0;
+    display: flex; flex-direction: column; justify-content: center;
+    background: radial-gradient(70% 80% at 50% 50%, rgba(255, 255, 255, 0.025), transparent 72%);
+    border: 1px solid var(--line); border-radius: 16px;
+    padding: clamp(6px, 1.5vh, 12px);
+    overflow: hidden;
+  }
+  #mapBox { position: relative; width: 100%; aspect-ratio: 720 / 292; max-height: 100%; margin: auto; }
+  #worldSvg { width: 100%; height: 100%; display: block; }
+  #mapOverlay { position: absolute; inset: 0; pointer-events: none; }
+  .pin {
+    position: absolute; transform: translate(-50%, -50%);
+    display: flex; align-items: center; gap: 4px;
+  }
+  .pin i { display: block; width: 5px; height: 5px; border-radius: 50%; background: var(--fg); }
+  .pin.home i { width: 7px; height: 7px; background: var(--amber); box-shadow: 0 0 0 3px rgba(234, 179, 84, 0.25); }
+  .pin.subsolar i { width: 8px; height: 8px; background: #FDE68A; box-shadow: 0 0 12px rgba(253, 230, 138, 0.85); }
+  .pin span {
+    font-family: 'JetBrains Mono', monospace; font-size: 9.5px; color: rgba(244, 242, 236, 0.78);
+    text-shadow: 0 1px 3px #000; white-space: nowrap;
+  }
+  .pin.home span { color: var(--amber); font-weight: 500; }
+
+  #mapFoot {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    font-family: 'JetBrains Mono', monospace; font-size: clamp(10px, 2.4vh, 11.5px);
+    color: var(--mt); padding-top: 4px;
+  }
+
+  /* ---- Night Lume Mode (Pure OLED Black) ---- */
+  body.night { background: #000000; }
+  body.night #mapWrap { background: #000; border-color: rgba(221, 208, 170, 0.1); }
+  body.night #clock { color: var(--lume); text-shadow: 0 0 14px rgba(221, 208, 170, 0.16); }
+  body.night #clock .c, body.night #sec, body.night #locWhisper strong, body.night #focusBtn.active { color: #C5A668; }
+  body.night #secTrack i { background: #C5A668; }
+  body.night #topRow, body.night #focusBar, body.night #worldList, body.night #mapWrap { opacity: 0.46; }
+
+  /* ---- System Affordances & Sheets ---- */
+  #handleBtn { position: fixed; top: 0; left: 50%; transform: translateX(-50%); width: 112px; height: 32px; display: flex; align-items: flex-start; justify-content: center; padding-top: 6px; z-index: 6; }
+  #handleBtn i { display: block; width: 40px; height: 3.5px; border-radius: 99px; background: rgba(255, 255, 255, 0.22); }
+  #dot { position: fixed; top: 10px; right: 14px; min-height: 36px; padding: 6px 12px; border-radius: 99px; background: rgba(248, 113, 113, 0.16); border: 1px solid rgba(248, 113, 113, 0.4); color: #FCA5A5; font-family: 'JetBrains Mono', monospace; font-size: 12px; display: none; align-items: center; gap: 6px; z-index: 6; }
+  #dot i { width: 7px; height: 7px; border-radius: 50%; background: var(--rd); }
+  #downlist { position: fixed; top: 52px; right: 14px; background: var(--sheet); border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; font-size: 13px; line-height: 1.6; display: none; max-width: 260px; z-index: 9; }
+  #downlist .dl-title { font-family: 'JetBrains Mono', monospace; font-size: 11px; color: var(--amber); margin-bottom: 4px; }
+  #err { position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%); font-family: 'JetBrains Mono', monospace; font-size: 12px; color: var(--mt); background: var(--sheet); border: 1px solid var(--line); border-radius: 99px; padding: 5px 14px; display: none; z-index: 6; }
+  #err.on { display: block; }
+  #saver { position: fixed; inset: 0; background: #000; opacity: 0; pointer-events: none; transition: opacity 0.45s ease; z-index: 10; }
+  #saver.on { opacity: 1; pointer-events: auto; }
+  #saver iframe { width: 100%; height: 100%; border: 0; }
+  #saverTouch { position: absolute; inset: 0; }
+  #saverHint { position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); padding: 7px 16px; border-radius: 99px; background: rgba(0, 0, 0, 0.72); border: 1px solid var(--line); font-size: 13px; color: var(--fg-soft); opacity: 0; transition: opacity 0.35s ease; }
+  #saverHint.show { opacity: 1; }
+  #scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.65); backdrop-filter: blur(4px); opacity: 0; pointer-events: none; transition: opacity 0.25s; z-index: 7; }
+  .sheet { position: fixed; left: 50%; top: 0; width: min(620px, 94vw); max-height: 90vh; overflow-y: auto; transform: translate(-50%, -115%); transition: transform 0.34s var(--ease); z-index: 8; background: var(--sheet); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 22px 22px; padding: 18px 20px 20px; box-shadow: 0 22px 60px rgba(0,0,0,0.8); }
+  body.m-menu #menu, body.m-home #home { transform: translate(-50%, 0); }
+  body.m-menu #scrim, body.m-home #scrim { opacity: 1; pointer-events: auto; }
+  .sh-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+  .sh-title { display: flex; align-items: center; gap: 10px; font-family: 'Outfit', sans-serif; font-size: 18px; font-weight: 500; }
+  .sh-actions { display: flex; gap: 6px; }
+  .icon-btn { min-width: 40px; min-height: 40px; padding: 0 10px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-size: 13px; color: var(--fg-soft); border: 1px solid var(--line); background: rgba(255,255,255,0.03); }
+  .icon-btn svg { width: 16px; height: 16px; }
+  .tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  .tile { min-height: 130px; border-radius: 14px; background: rgba(255,255,255,0.03); border: 1px solid var(--line); padding: 14px 10px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; text-align: center; }
+  .tile svg.ic { width: 30px; height: 30px; }
+  .tile .lbl { font-size: 13.5px; font-weight: 500; }
+  .tile small { font-family: 'JetBrains Mono', monospace; font-size: 11.5px; color: var(--mt); }
+  .rot { display: grid; grid-template-columns: 30px 30px 30px; grid-template-rows: 30px 30px 30px; align-items: center; justify-items: center; gap: 2px; }
+  .rot .ph { width: 20px; height: 30px; border: 1.8px solid var(--fg-soft); border-radius: 4px; position: relative; }
+  .rot .ph::after { content: ''; position: absolute; bottom: 2px; left: 50%; transform: translateX(-50%); width: 8px; height: 3px; background: var(--amber); border-radius: 2px; }
+  .rb { width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--line); display: flex; align-items: center; justify-content: center; }
+  .rb i { width: 7px; height: 7px; border-radius: 50%; background: var(--mt); }
+  .rb.on { border-color: var(--amber); background: var(--amber-soft); }
+  .rb.on i { background: var(--amber); }
+  #home .lamps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  #home .lamp { min-height: 108px; border-radius: 14px; border: 1px solid var(--line); padding: 16px; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 6px; opacity: 0.68; }
+  #home .lamp svg { width: 30px; height: 30px; }
+  #home .lamp span { font-size: 14px; font-weight: 500; }
+  #home .lamp small { font-family: 'JetBrains Mono', monospace; font-size: 11.5px; color: var(--mt); }
+  #home .home-note { font-size: 13px; color: var(--mt); margin-top: 12px; }
+  #toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: var(--sheet); border: 1px solid var(--line); border-radius: 99px; padding: 8px 18px; font-size: 13px; opacity: 0; transition: opacity 0.25s; z-index: 12; pointer-events: none; }
+  #toast.on { opacity: 1; }
+
+  @media (orientation: portrait) {
+    #app { padding: 30px 18px 18px; gap: 16px; }
+    #stage { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr; gap: 16px; }
+    #leftCol { gap: 16px; }
+    #clock { font-size: clamp(60px, 21vw, 108px); }
+    #sec { font-size: clamp(16px, 4.6vw, 22px); }
+    #mapWrap { order: 2; padding: 10px; }
+    #worldList { gap: 6px; }
+    .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .rot-tile { grid-column: span 2; }
+  }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; } }
+</style>
+</head>
+<body>
+<div id="app">
+  <header id="topRow">
+    <div id="locWhisper"><strong id="cityLbl">Local</strong> · <span id="greet"></span><span id="wxQuiet"></span></div>
+    <div id="date"></div>
+  </header>
+
+  <main id="stage">
+    <section id="leftCol">
+      <div>
+        <div id="clockZone" aria-label="Local clock, tap for controls">
+          <div id="clockRow">
+            <div id="clock">--<span class="c">:</span>--</div>
+            <div id="secBox"><div id="sec">--</div><div id="secTrack"><i></i></div></div>
+          </div>
+        </div>
+        <div id="focusBar">
+          <button id="focusBtn" type="button">Focus 25:00</button>
+          <button id="focusReset" type="button">Reset</button>
+        </div>
+      </div>
+
+      <div id="worldList" aria-label="World clocks, tap any city to cycle"></div>
+    </section>
+
+    <section id="mapWrap" aria-label="Live Earth daylight terminator">
+      <div id="mapBox">
+        <svg id="worldSvg" viewBox="0 18 720 292" preserveAspectRatio="xMidYMid meet"></svg>
+        <div id="mapOverlay"></div>
+      </div>
+      <div id="mapFoot">
+        <span id="solarNoon">Solar noon</span>
+        <span id="dayMeta">Tap any city to switch</span>
+      </div>
+    </section>
+  </main>
+</div>
+
+<button id="handleBtn" type="button" aria-label="Open panel menu"><i></i></button>
+<button id="dot" type="button" aria-label="Service alerts"><i></i><span id="dotCount"></span></button>
+<div id="downlist"></div>
+<button id="err" type="button"></button>
+
+<div id="saver" aria-hidden="true"><iframe id="frame" allow="autoplay" referrerpolicy="no-referrer"></iframe><div id="saverTouch"></div><div id="saverHint">Tap anywhere to return</div></div>
+<div id="scrim"></div>
+<div id="menu" class="sheet">
+  <div class="sh-head"><div class="sh-title">Controls</div><div class="sh-actions"><button id="mReload" class="icon-btn" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg><span>Reload</span></button><button class="icon-btn close-sheet" type="button" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div></div>
+  <div class="tiles">
+    <button class="tile" id="mSlide" type="button"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="#C6C3BA" stroke-width="1.5"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="9" cy="9.5" r="1.8" fill="#EAB354" stroke="none"/><path d="M3.5 17l5-5 4 4 3-3 5 5" stroke="#74B9FF"/></svg><span class="lbl">Slideshow</span><small id="mSlideSub">Frame album</small></button>
+    <button class="tile" id="mHome" type="button"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="#C6C3BA" stroke-width="1.5"><path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.4 1.1 2.2h5c0-.8.4-1.6 1.1-2.2A6 6 0 0 0 12 3z" fill="rgba(234,179,84,.22)" stroke="#EAB354"/></svg><span class="lbl">Smart home</span><small>2 lamps</small></button>
+    <div class="tile rot-tile"><div class="rot"><span></span><button class="rb" type="button" data-r="2" aria-label="USB top"><i></i></button><span></span><button class="rb" type="button" data-r="3" aria-label="USB left"><i></i></button><div class="ph"></div><button class="rb" type="button" data-r="1" aria-label="USB right"><i></i></button><span></span><button class="rb" type="button" data-r="0" aria-label="USB bottom"><i></i></button><span></span></div><span class="lbl">USB side</span><small id="rotSub">Orientation</small></div>
+  </div>
+</div>
+<div id="home" class="sheet">
+  <div class="sh-head"><div class="sh-title"><button id="homeBack" class="icon-btn" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m15 18-6-6 6-6"/></svg></button><span>Smart Home</span></div><button class="icon-btn close-sheet" type="button" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
+  <div class="lamps"><div class="lamp"><svg viewBox="0 0 24 24" fill="none" stroke="#EAB354" stroke-width="1.5"><path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.4 1.1 2.2h5c0-.8.4-1.6 1.1-2.2A6 6 0 0 0 12 3z" fill="rgba(234,179,84,.18)"/></svg><span>Lamp 1</span><small>Tapo L530 · Standby</small></div><div class="lamp"><svg viewBox="0 0 24 24" fill="none" stroke="#EAB354" stroke-width="1.5"><path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.4 1.1 2.2h5c0-.8.4-1.6 1.1-2.2A6 6 0 0 0 12 3z" fill="rgba(234,179,84,.18)"/></svg><span>Lamp 2</span><small>Tapo L530 · Standby</small></div></div>
+  <p class="home-note">Tapo control turns on once the panel joins the same Wi-Fi network as the bulbs.</p>
+</div>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(function () {
+  var state = {
+    frameUrl: '', idle: 120, down: [], lastTouch: Date.now(), saverOn: false,
+    lux: null, wx: null, city: '', rotating: false,
+    focusSecs: 25 * 60, focusRunning: false, focusDone: false
+  };
+  var DAYS = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+  var MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+  var ROT_LABELS = { '0': 'Bottom', '1': 'Right', '2': 'Top', '3': 'Left' };
+
+  var CATALOG = [
+    { name: 'New York', tz: 'America/New_York', lon: -74.0, lat: 40.7 },
+    { name: 'London', tz: 'Europe/London', lon: -0.1, lat: 51.5 },
+    { name: 'Mumbai', tz: 'Asia/Kolkata', lon: 72.9, lat: 19.1 },
+    { name: 'Tokyo', tz: 'Asia/Tokyo', lon: 139.7, lat: 35.7 },
+    { name: 'San Francisco', tz: 'America/Los_Angeles', lon: -122.4, lat: 37.8 },
+    { name: 'Singapore', tz: 'Asia/Singapore', lon: 103.8, lat: 1.3 },
+    { name: 'Sydney', tz: 'Australia/Sydney', lon: 151.2, lat: -33.9 },
+    { name: 'Dubai', tz: 'Asia/Dubai', lon: 55.3, lat: 25.2 },
+    { name: 'Zurich', tz: 'Europe/Zurich', lon: 8.5, lat: 47.4 },
+    { name: 'São Paulo', tz: 'America/Sao_Paulo', lon: -46.6, lat: -23.5 }
+  ];
+
+  var HOME_COORDS = {
+    munich: { lon: 11.6, lat: 48.1 }, berlin: { lon: 13.4, lat: 52.5 },
+    london: { lon: -0.1, lat: 51.5 }, paris: { lon: 2.3, lat: 48.9 },
+    zurich: { lon: 8.5, lat: 47.4 }, mumbai: { lon: 72.9, lat: 19.1 },
+    bengaluru: { lon: 77.6, lat: 13.0 }, bangalore: { lon: 77.6, lat: 13.0 },
+    delhi: { lon: 77.2, lat: 28.6 }, tokyo: { lon: 139.7, lat: 35.7 },
+    'new york': { lon: -74.0, lat: 40.7 }, 'san francisco': { lon: -122.4, lat: 37.8 },
+    singapore: { lon: 103.8, lat: 1.3 }, sydney: { lon: 151.2, lat: -33.9 }
+  };
+
+  function loadSlots() {
+    try {
+      var raw = localStorage.getItem('world_slots');
+      if (raw) {
+        var arr = JSON.parse(raw);
+        if (Array.isArray(arr) && arr.length === 3) return arr;
+      }
+    } catch (e) {}
+    return [0, 2, 3]; // New York, Mumbai, Tokyo
+  }
+  var slots = loadSlots();
+
+  function $(id) { return document.getElementById(id); }
+  function pad(n) { return n < 10 ? '0' + n : '' + n; }
+  function hm(d) { return pad(d.getHours()) + ':' + pad(d.getMinutes()); }
+  function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return { '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]; }); }
+
+  function condText(c) {
+    if (c === 0) return 'Clear'; if (c === 1) return 'Mostly clear'; if (c === 2) return 'Partly cloudy'; if (c === 3) return 'Overcast';
+    if (c === 45 || c === 48) return 'Fog'; if (c >= 51 && c <= 57) return 'Drizzle'; if (c >= 61 && c <= 67) return 'Rain';
+    if (c >= 71 && c <= 77) return 'Snow'; if (c >= 80 && c <= 82) return 'Showers'; if (c === 85 || c === 86) return 'Snow showers';
+    if (c >= 95) return 'Storm'; return '';
+  }
+
+  // Equirectangular projection (viewBox 0 18 720 292 -> lon -180..180, lat 81..-65)
+  function projX(lon) { return ((lon + 180) / 360) * 720; }
+  function projY(lat) { return ((90 - lat) / 180) * 360; }
+  function polyPath(pts) {
+    return pts.map(function (p, i) {
+      return (i === 0 ? 'M' : 'L') + projX(p[0]).toFixed(1) + ',' + projY(p[1]).toFixed(1);
+    }).join(' ') + ' Z';
+  }
+
+  var LAND_POLYS = [
+    // North America
+    [[-168,66],[-160,71],[-138,70],[-124,71],[-106,69],[-94,70],[-82,63],[-78,52],[-64,60],[-55,52],[-60,46],[-67,45],[-70,42],[-75,35],[-81,31],[-80,25],[-82,28],[-89,30],[-97,26],[-96,19],[-90,21],[-87,21],[-88,16],[-83,14],[-83,10],[-78,8],[-80,9],[-85,11],[-93,15],[-105,20],[-109,24],[-114,31],[-110,23],[-117,32],[-122,38],[-124,48],[-132,55],[-145,60],[-158,56],[-166,60]],
+    // Greenland
+    [[-52,60],[-42,60],[-34,68],[-20,74],[-18,81],[-35,83],[-55,82],[-70,77],[-60,72],[-52,66]],
+    // South America
+    [[-78,8],[-74,11],[-68,11],[-61,10],[-51,1],[-49,-1],[-35,-6],[-38,-13],[-40,-21],[-48,-28],[-53,-34],[-58,-38],[-65,-43],[-68,-52],[-66,-55],[-71,-54],[-75,-46],[-72,-35],[-71,-20],[-77,-12],[-81,-5],[-79,2]],
+    // Eurasia
+    [[-9,37],[-9,43],[-2,43],[-5,48],[2,51],[8,54],[8,57],[10,55],[13,54],[19,55],[21,59],[18,60],[21,65],[25,65],[21,60],[16,56],[12,56],[10,59],[5,60],[8,64],[16,69],[28,71],[32,69],[42,67],[55,69],[68,72],[85,73],[105,77],[125,73],[145,71],[175,67],[170,60],[160,55],[157,51],[162,59],[140,54],[141,47],[132,43],[128,35],[126,37],[122,40],[118,39],[122,37],[120,33],[122,30],[119,25],[114,22],[108,21],[109,13],[105,9],[100,13],[104,2],[100,6],[98,10],[96,16],[92,21],[88,22],[80,13],[77,8],[73,19],[68,24],[62,25],[57,26],[50,29],[56,25],[60,22],[53,16],[44,13],[40,20],[35,28],[32,31],[35,36],[27,37],[29,41],[38,41],[41,42],[37,45],[31,46],[28,42],[26,40],[23,37],[20,40],[14,45],[16,40],[18,40],[16,38],[12,42],[9,44],[5,43],[3,42],[-5,36]],
+    // UK & Ireland
+    [[-5,50],[-3,52],[-5,55],[-6,58],[-2,58],[-1,53],[2,52],[1,51]],
+    [[-10,52],[-10,54],[-6,55],[-6,52]],
+    // Africa
+    [[-17,15],[-16,21],[-13,28],[-6,36],[3,37],[10,37],[11,33],[20,32],[25,31],[32,31],[38,21],[43,12],[51,12],[45,2],[40,-5],[40,-15],[35,-24],[28,-33],[18,-35],[15,-26],[12,-15],[12,-6],[9,4],[2,6],[-8,5],[-14,9]],
+    // Madagascar
+    [[44,-25],[47,-25],[50,-15],[49,-12],[45,-17]],
+    // Japan
+    [[130,32],[132,34],[136,34],[141,36],[142,41],[145,44],[141,45],[140,40],[136,37],[131,34]],
+    // Sumatra, Borneo, New Guinea
+    [[95,5],[100,1],[106,-6],[103,-5],[98,2]],
+    [[109,1],[115,6],[119,4],[116,-3],[110,-3]],
+    [[131,-2],[141,-3],[150,-10],[142,-9],[134,-5]],
+    // Australia & New Zealand
+    [[114,-22],[122,-17],[131,-12],[136,-12],[137,-15],[141,-11],[145,-15],[153,-28],[150,-37],[144,-38],[138,-35],[131,-32],[122,-34],[115,-34],[113,-26]],
+    [[173,-35],[178,-38],[175,-42],[168,-46],[166,-45],[171,-41]]
+  ];
+
+  var LAND_D = LAND_POLYS.map(polyPath).join(' ');
+  var GRAT = '';
+  for (var lon = -150; lon <= 150; lon += 30) {
+    var gx = projX(lon).toFixed(1);
+    GRAT += '<line x1="' + gx + '" y1="18" x2="' + gx + '" y2="310" stroke="rgba(255,255,255,0.032)" stroke-width="0.8"/>';
+  }
+  [-30, 0, 30, 60].forEach(function (lat) {
+    var gy = projY(lat).toFixed(1);
+    GRAT += '<line x1="0" y1="' + gy + '" x2="720" y2="' + gy + '" stroke="' + (lat === 0 ? 'rgba(234,179,84,0.12)' : 'rgba(255,255,255,0.035)') + '" stroke-width="0.8"' + (lat === 0 ? ' stroke-dasharray="3 4"' : '') + '/>';
+  });
+
+  function solarPosition(d) {
+    var jan1 = Date.UTC(d.getUTCFullYear(), 0, 1);
+    var dayFrac = (d.getTime() - jan1) / 86400000;
+    var utcH = d.getUTCHours() + d.getUTCMinutes() / 60 + d.getUTCSeconds() / 3600;
+    var delta = -23.44 * Math.PI / 180 * Math.cos((2 * Math.PI / 365) * (dayFrac + 10));
+    var b = (2 * Math.PI / 364) * (dayFrac - 81);
+    var eot = 9.87 * Math.sin(2 * b) - 7.53 * Math.cos(b) - 1.5 * Math.sin(b);
+    var subLon = (12 - (utcH + eot / 60)) * 15;
+    while (subLon > 180) subLon -= 360;
+    while (subLon < -180) subLon += 360;
+    return { delta: delta, subLat: delta * 180 / Math.PI, subLon: subLon };
+  }
+
+  function isDaylightAt(lon, lat, sol) {
+    var phi = lat * Math.PI / 180;
+    var H = (lon - sol.subLon) * Math.PI / 180;
+    var sinAlt = Math.sin(phi) * Math.sin(sol.delta) + Math.cos(phi) * Math.cos(sol.delta) * Math.cos(H);
+    return sinAlt > 0;
+  }
+
+  function drawMap(d) {
+    var sol = solarPosition(d);
+    var tanD = Math.abs(Math.tan(sol.delta)) < 0.006 ? (sol.delta >= 0 ? 0.006 : -0.006) : Math.tan(sol.delta);
+    var termPts = [];
+    for (var lon = -180; lon <= 180; lon += 4) {
+      var H = (lon - sol.subLon) * Math.PI / 180;
+      var lat = Math.atan(-Math.cos(H) / tanD) * 180 / Math.PI;
+      termPts.push({ x: projX(lon), y: projY(lat) });
+    }
+    var curve = termPts.map(function (pt, i) {
+      return (i === 0 ? 'M' : 'L') + pt.x.toFixed(1) + ',' + pt.y.toFixed(1);
+    }).join(' ');
+    var edgeY = sol.delta >= 0 ? 0 : 360;
+    var dayPoly = curve + ' L720,' + edgeY + ' L0,' + edgeY + ' Z';
+
+    $('worldSvg').innerHTML =
+      '<defs><clipPath id="dayClip"><path d="' + dayPoly + '"/></clipPath></defs>' +
+      GRAT +
+      '<path d="' + dayPoly + '" fill="rgba(234, 179, 84, 0.045)"/>' +
+      '<path d="' + LAND_D + '" fill="var(--land-night)" stroke="var(--land-stroke)" stroke-width="0.7"/>' +
+      '<path d="' + LAND_D + '" fill="var(--land-day)" stroke="rgba(234, 179, 84, 0.24)" stroke-width="0.75" clip-path="url(#dayClip)"/>' +
+      '<path d="' + curve + '" fill="none" stroke="rgba(234, 179, 84, 0.42)" stroke-width="1.3"/>';
+
+    var pins = '';
+    // Subsolar point
+    pins += '<div class="pin subsolar" style="left:' + ((projX(sol.subLon) / 720) * 100).toFixed(2) + '%;top:' + (((projY(sol.subLat) - 18) / 292) * 100).toFixed(2) + '%"><i></i></div>';
+
+    // Home city beacon
+    var hc = HOME_COORDS[(state.city || 'Munich').toLowerCase()];
+    if (hc) {
+      pins += '<div class="pin home" style="left:' + ((projX(hc.lon) / 720) * 100).toFixed(2) + '%;top:' + (((projY(hc.lat) - 18) / 292) * 100).toFixed(2) + '%"><i></i><span>' + esc(state.city || 'Munich') + '</span></div>';
+    }
+
+    // Selected world city pins
+    slots.forEach(function (ci) {
+      var c = CATALOG[ci];
+      pins += '<div class="pin" style="left:' + ((projX(c.lon) / 720) * 100).toFixed(2) + '%;top:' + (((projY(c.lat) - 18) / 292) * 100).toFixed(2) + '%"><i></i><span>' + esc(c.name) + '</span></div>';
+    });
+    $('mapOverlay').innerHTML = pins;
+
+    var ns = sol.subLat >= 0 ? sol.subLat.toFixed(1) + '°N' : Math.abs(sol.subLat).toFixed(1) + '°S';
+    var ew = sol.subLon >= 0 ? sol.subLon.toFixed(0) + '°E' : Math.abs(sol.subLon).toFixed(0) + '°W';
+    $('solarNoon').textContent = 'Solar noon at ' + ew + ' · ' + ns;
+  }
+
+  function tzTime(d, tz) {
+    try {
+      var parts = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(d);
+      var hh = '00', mm = '00';
+      parts.forEach(function (p) { if (p.type === 'hour') hh = p.value; if (p.type === 'minute') mm = p.value; });
+      return (hh === '24' ? '00' : hh) + ':' + mm;
+    } catch (e) { return '--:--'; }
+  }
+
+  function tzDiff(d, tz) {
+    try {
+      var parts = new Intl.DateTimeFormat('en-GB', {
+        timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+      }).formatToParts(d);
+      var v = {};
+      parts.forEach(function (p) { v[p.type] = p.value; });
+      var hh = v.hour === '24' ? 0 : parseInt(v.hour, 10);
+      var asUtc = Date.UTC(parseInt(v.year, 10), parseInt(v.month, 10) - 1, parseInt(v.day, 10), hh, parseInt(v.minute, 10));
+      var remOff = Math.round((asUtc - d.getTime()) / 60000);
+      var locOff = -d.getTimezoneOffset();
+      var hrs = Math.round((remOff - locOff) / 15) / 4;
+      if (hrs === 0) return 'Same';
+      return (hrs > 0 ? '+' : '') + hrs + 'h';
+    } catch (e) { return ''; }
+  }
+
+  function renderWorldList(d) {
+    var sol = solarPosition(d);
+    var html = '';
+    slots.forEach(function (ci, slotIdx) {
+      var c = CATALOG[ci];
+      var day = isDaylightAt(c.lon, c.lat, sol);
+      html += '<button class="wc" type="button" data-slot="' + slotIdx + '">' +
+              '<div class="wc-l"><span class="wc-orb ' + (day ? 'day' : 'night') + '"></span>' +
+              '<span class="wc-city">' + esc(c.name) + '</span>' +
+              '<span class="wc-off">' + tzDiff(d, c.tz) + '</span></div>' +
+              '<span class="wc-time">' + tzTime(d, c.tz) + '</span></button>';
+    });
+    $('worldList').innerHTML = html;
+  }
+
+  $('worldList').addEventListener('click', function (e) {
+    var btn = e.target.closest('.wc');
+    if (!btn) return;
+    var slotIdx = parseInt(btn.getAttribute('data-slot'), 10);
+    var next = (slots[slotIdx] + 1) % CATALOG.length;
+    while (slots.indexOf(next) !== -1) next = (next + 1) % CATALOG.length;
+    slots[slotIdx] = next;
+    try { localStorage.setItem('world_slots', JSON.stringify(slots)); } catch (err) {}
+    var d = new Date();
+    renderWorldList(d);
+    drawMap(d);
+  });
+
+  function updateFocusUI() {
+    var m = Math.floor(state.focusSecs / 60), s = state.focusSecs % 60;
+    var label = state.focusDone ? 'Focus complete' : (state.focusRunning ? 'Focus · ' + pad(m) + ':' + pad(s) : (state.focusSecs < 25 * 60 ? 'Paused · ' + pad(m) + ':' + pad(s) : 'Focus 25:00'));
+    $('focusBtn').textContent = label;
+    $('focusBtn').classList.toggle('active', state.focusRunning || state.focusDone);
+    $('focusReset').classList.toggle('show', state.focusRunning || state.focusSecs < 25 * 60 || state.focusDone);
+  }
+  $('focusBtn').addEventListener('click', function () {
+    if (state.focusDone) { state.focusSecs = 25 * 60; state.focusDone = false; state.focusRunning = true; }
+    else { state.focusRunning = !state.focusRunning; }
+    updateFocusUI();
+  });
+  $('focusReset').addEventListener('click', function () {
+    state.focusRunning = false; state.focusDone = false; state.focusSecs = 25 * 60;
+    updateFocusUI();
+  });
+
+  var lastMin = -1;
+  function tick() {
+    var d = new Date(), h = d.getHours(), s = d.getSeconds();
+    $('clock').innerHTML = pad(h) + '<span class="c">:</span>' + pad(d.getMinutes());
+    $('sec').textContent = pad(s);
+    $('secTrack').querySelector('i').style.width = ((s / 59) * 100).toFixed(1) + '%';
+
+    if (state.focusRunning) {
+      if (state.focusSecs > 0) state.focusSecs--;
+      else { state.focusRunning = false; state.focusDone = true; }
+      updateFocusUI();
+    }
+
+    if (d.getMinutes() !== lastMin) {
+      lastMin = d.getMinutes();
+      $('date').textContent = DAYS[d.getDay()] + ', ' + d.getDate() + ' ' + MONTHS[d.getMonth()];
+      var g = h < 5 ? 'Night' : h < 12 ? 'Morning' : h < 17 ? 'Afternoon' : h < 22 ? 'Evening' : 'Night';
+      $('greet').textContent = g;
+      $('cityLbl').textContent = state.city || 'Local';
+      renderWorldList(d);
+      drawMap(d);
+    }
+    var night = (state.lux !== null && state.lux !== undefined) ? state.lux < 8 : (h >= 23 || h < 7);
+    document.body.classList.toggle('night', night);
+    if (!state.saverOn && state.frameUrl && (Date.now() - state.lastTouch) > state.idle * 1000) showSaver();
+  }
+
+  function render(s) {
+    state.frameUrl = s.frame_url || '';
+    if ($('mSlideSub')) $('mSlideSub').textContent = s.frame_album ? (s.frame_album.count + ' photos') : 'Empty album';
+    state.idle = s.idle_seconds || 120; state.down = s.down || []; state.city = s.city || '';
+    state.lux = (s.sensor && typeof s.sensor.lux === 'number' && (Date.now() / 1000 - (s.sensor.ts || 0)) < 120) ? s.sensor.lux : null;
+    state.wx = s.weather || null;
+    if (s.weather && s.weather.current) {
+      $('wxQuiet').textContent = ' · ' + Math.round(s.weather.current.temperature_2m) + '° ' + condText(s.weather.current.weather_code);
+    }
+    if (s.weather && s.weather.daily && s.weather.daily.sunrise) {
+      var sr = new Date(s.weather.daily.sunrise[0]), ss = new Date(s.weather.daily.sunset[0]);
+      if (!isNaN(sr.getTime()) && !isNaN(ss.getTime())) {
+        $('dayMeta').textContent = '↑ ' + hm(sr) + ' · ↓ ' + hm(ss);
+      }
+    }
+    lastMin = -1; tick();
+    var dot = $('dot'), list = $('downlist');
+    if (!state.down.length) { dot.style.display = 'none'; list.style.display = 'none'; }
+    else { dot.style.display = 'inline-flex'; $('dotCount').textContent = state.down.length + ' down'; list.innerHTML = '<div class="dl-title">Offline services</div>' + state.down.map(function (n) { return '<div>● ' + esc(n) + '</div>'; }).join(''); }
+    $('err').classList.remove('on');
+  }
+
+  function load() { fetch('/api/panel/summary', { cache: 'no-store' }).then(function (r) { if (!r.ok) throw 0; return r.json(); }).then(render).catch(function () { $('err').textContent = 'Offline · tap to retry'; $('err').classList.add('on'); }); }
+  function nudge() { $('app').style.transform = 'translate(' + Math.round((Math.random() - 0.5) * 6) + 'px,' + Math.round((Math.random() - 0.5) * 4) + 'px)'; }
+
+  var hintTimer = null;
+  function frameSrc() { return state.frameUrl ? state.frameUrl + '&layout=' + (innerWidth > innerHeight ? 'landscape' : 'portrait') : ''; }
+  function showSaver() { var s = frameSrc(); if (!s) return false; var f = $('frame'); if (f.getAttribute('src') !== s) f.setAttribute('src', s); $('saver').classList.add('on'); state.saverOn = true; closeSheets(); var h = $('saverHint'); h.classList.add('show'); clearTimeout(hintTimer); hintTimer = setTimeout(function () { h.classList.remove('show'); }, 2600); return true; }
+  function hideSaver() { $('saver').classList.remove('on'); state.saverOn = false; state.lastTouch = Date.now(); }
+  function touched() { state.lastTouch = Date.now(); }
+  ['touchstart', 'mousedown', 'keydown'].forEach(function (ev) { document.addEventListener(ev, touched, { passive: true }); });
+  $('saverTouch').addEventListener('click', hideSaver);
+  $('saverTouch').addEventListener('touchstart', function (e) { e.preventDefault(); hideSaver(); }, { passive: false });
+  $('dot').addEventListener('click', function (e) { e.stopPropagation(); var l = $('downlist'); l.style.display = l.style.display === 'block' ? 'none' : 'block'; });
+  $('err').addEventListener('click', load);
+  window.polarisPanel = { showSaver: showSaver, hideSaver: hideSaver, touched: touched };
+
+  var pageSig = null;
+  function sig(t) { var x = 0; for (var i = 0; i < t.length; i++) x = (x * 31 + t.charCodeAt(i)) | 0; return t.length + ':' + x; }
+  function checkUpdate() { fetch('/panel', { cache: 'no-store' }).then(function (r) { return r.ok ? r.text() : null; }).then(function (t) { if (!t) return; var s = sig(t); if (pageSig === null) pageSig = s; else if (s !== pageSig) location.reload(); }).catch(function () {}); }
+  checkUpdate(); setInterval(checkUpdate, 300000);
+
+  var menuTimer = null, toastTimer = null;
+  function openSheet(n) { $('downlist').style.display = 'none'; document.body.classList.remove('m-menu', 'm-home'); document.body.classList.add('m-' + n); armClose(); markRot(); }
+  function closeSheets() { clearTimeout(menuTimer); document.body.classList.remove('m-menu', 'm-home'); }
+  function armClose() { clearTimeout(menuTimer); menuTimer = setTimeout(closeSheets, 12000); }
+  function toast(t) { var x = $('toast'); x.textContent = t; x.classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(function () { x.classList.remove('on'); }, 3500); }
+
+  $('clockZone').addEventListener('click', function () { openSheet('menu'); });
+  $('handleBtn').addEventListener('click', function () { openSheet('menu'); });
+  $('scrim').addEventListener('click', closeSheets);
+  Array.prototype.forEach.call(document.querySelectorAll('.close-sheet'), function (b) { b.addEventListener('click', closeSheets); });
+  document.addEventListener('click', function (e) { var l = $('downlist'); if (l.style.display === 'block' && !l.contains(e.target) && e.target !== $('dot')) l.style.display = 'none'; });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { closeSheets(); $('downlist').style.display = 'none'; if (state.saverOn) hideSaver(); } });
+
+  var ty = null, sy = null;
+  document.addEventListener('touchstart', function (e) { var y = e.touches[0].clientY; ty = (!document.body.classList.contains('m-menu') && !document.body.classList.contains('m-home') && y < innerHeight * 0.14) ? y : null; }, { passive: true });
+  document.addEventListener('touchmove', function (e) { if (ty !== null && e.touches[0].clientY - ty > Math.max(24, innerHeight * 0.06)) { ty = null; openSheet('menu'); } }, { passive: true });
+  ['menu', 'home'].forEach(function (id) {
+    var el = $(id);
+    el.addEventListener('click', function (e) { e.stopPropagation(); armClose(); });
+    el.addEventListener('touchstart', function (e) { sy = e.touches[0].clientY; armClose(); }, { passive: true });
+    el.addEventListener('touchmove', function (e) { if (sy !== null && sy - e.touches[0].clientY > 42) { sy = null; closeSheets(); } }, { passive: true });
+  });
+
+  $('mSlide').addEventListener('click', function () { closeSheets(); if (!showSaver()) toast('Add photos to "Frame" in Immich'); });
+  $('mHome').addEventListener('click', function () { openSheet('home'); });
+  $('homeBack').addEventListener('click', function () { openSheet('menu'); });
+  $('mReload').addEventListener('click', function () { location.reload(); });
+
+  function curRot() { try { var v = localStorage.getItem('rot'); if (v !== null && ROT_LABELS[v]) return v; } catch (e) {} return innerWidth > innerHeight ? '1' : '0'; }
+  function markRot() { var r = curRot(); Array.prototype.forEach.call(document.querySelectorAll('.rb'), function (b) { b.classList.toggle('on', b.getAttribute('data-r') === r); }); if ($('rotSub')) $('rotSub').textContent = 'Port: ' + ROT_LABELS[r]; }
+  Array.prototype.forEach.call(document.querySelectorAll('.rb'), function (b) {
+    b.addEventListener('click', function () {
+      if (state.rotating) return; var r = b.getAttribute('data-r'), prev = curRot(); state.rotating = true; armClose();
+      fetch('/api/panel/rotate?to=' + r, { method: 'POST' }).then(function (x) {
+        if (!x.ok) throw 0; try { localStorage.setItem('rot', r); } catch (e) {} markRot(); closeSheets();
+      }).catch(function () { try { localStorage.setItem('rot', prev); } catch (e) {} markRot(); toast('Rotate unavailable · turn on Wireless debugging'); })
+      .finally(function () { state.rotating = false; });
+    });
+  });
+
+  window.addEventListener('resize', function () { markRot(); if (state.saverOn) { var f = $('frame'), s = frameSrc(); if (f.getAttribute('src') !== s) f.setAttribute('src', s); } });
+  updateFocusUI();
+  tick(); load();
+  setInterval(tick, 1000); setInterval(load, 60000); setInterval(nudge, 900000);
+  setTimeout(function () { location.reload(); }, 6 * 3600 * 1000);
+})();
+</script>
+</body>
+</html>

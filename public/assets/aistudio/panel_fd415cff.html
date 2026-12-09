@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Polaris Panel</title>
+<style>
+  :root{--fg:#EEF1F7;--mt:#8A92A6;--dim:#4A5163;--ac:#7DD3FC;--rd:#F87171;--card:rgba(255,255,255,.045);--line:rgba(255,255,255,.08);--glow:rgba(56,90,170,.20)}
+  *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;user-select:none}
+  html,body{height:100%;width:100%;max-width:100vw;background:#000;color:var(--fg);font-family:Roboto,system-ui,-apple-system,"Segoe UI",sans-serif;overflow:hidden}
+  #bg{position:fixed;inset:0;background:radial-gradient(70vw 90vh at 88% 0%,var(--glow),transparent 70%),radial-gradient(50vw 70vh at 0% 100%,rgba(255,255,255,.025),transparent 70%);transition:opacity 3s}
+  #app{position:fixed;inset:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.08fr);gap:4vw;padding:7vh 4.5vw 7vh 6vw;transition:transform 2s ease,filter 2s ease;animation:fade 1.4s ease}
+  @keyframes fade{from{opacity:0;transform:translateY(10px)}}
+  #left{display:flex;flex-direction:column;justify-content:space-between;min-width:0}
+  #greet{font-size:4.3vh;color:var(--mt);letter-spacing:.02em}
+  #greet b{color:var(--fg);font-weight:500}
+  #mid{margin-top:-2vh}
+  #clockwrap{display:flex;align-items:flex-start;line-height:.88}
+  #clock{font-size:27vh;font-weight:200;letter-spacing:-.045em;font-variant-numeric:tabular-nums;white-space:nowrap}
+  #clock .c{display:inline-block;margin:0 .02em;transform:translateY(-.05em);animation:breathe 2s ease-in-out infinite}
+  @keyframes breathe{50%{opacity:.25}}
+  #sec{font-size:5vh;color:var(--mt);font-weight:300;margin:3.6vh 0 0 1.4vw;font-variant-numeric:tabular-nums}
+  #date{font-size:6.2vh;font-weight:300;margin-top:3vh;letter-spacing:.01em}
+  #sub{font-size:3.4vh;color:var(--mt);margin-top:1.2vh;letter-spacing:.04em;text-transform:uppercase}
+  #note{font-size:3.8vh;color:var(--mt);display:flex;align-items:center;gap:1.2vw;min-height:6vh}
+  #note.rain{color:var(--ac)}
+  #note svg{width:6vh;height:6vh;flex:none}
+  #card{background:var(--card);border:1px solid var(--line);border-radius:5vh;padding:4.5vh 2.6vw 3.2vh;display:flex;flex-direction:column;justify-content:space-between;min-width:0}
+  #now{display:flex;align-items:center;gap:1.2vw;min-width:0}
+  #now .ic svg{width:13vh;height:13vh;display:block}
+  #temp{font-size:12.5vh;font-weight:200;letter-spacing:-.04em;line-height:1}
+  #cond{display:flex;flex-direction:column;gap:1vh;margin-left:auto;text-align:right;white-space:nowrap}
+  #cond .t{font-size:4vh}
+  #cond .s{font-size:2.9vh;color:var(--mt)}
+  #hours{display:grid;grid-template-columns:repeat(6,1fr);gap:.4vw;padding-top:2.4vh;border-top:1px solid var(--line)}
+  .h{display:flex;flex-direction:column;align-items:center;gap:.7vh}
+  .h .tm{font-size:2.8vh;color:var(--mt)}
+  .h svg{width:6.6vh;height:6.6vh;display:block}
+  .h .tp{font-size:3.5vh}
+  .h .bar{width:55%;height:.55vh;border-radius:1vh;background:var(--line);overflow:hidden}
+  .h .bar i{display:block;height:100%;background:var(--ac);border-radius:1vh}
+  #sun svg{width:100%;height:13vh;display:block}
+  #sunlbl{display:flex;justify-content:space-between;font-size:2.9vh;color:var(--mt);margin-top:.6vh}
+  #sunlbl .m{color:var(--fg);opacity:.75}
+  #dot{position:fixed;top:3.5vh;right:2.5vw;width:2.4vh;height:2.4vh;border-radius:50%;background:var(--rd);box-shadow:0 0 1.6vh var(--rd);display:none;animation:breathe 3s ease-in-out infinite}
+  #downlist{position:absolute;top:8vh;right:2.5vw;background:#111;border:1px solid #222;border-radius:2vh;padding:2vh 3vh;font-size:3.4vh;display:none;max-width:50vw;z-index:5}
+  body.night #app{filter:brightness(.4) saturate(.35)}
+  body.night #bg{opacity:.15}
+  #saver{position:fixed;inset:0;background:#000;display:none;z-index:10}
+  #saver iframe{width:100%;height:100%;border:0}
+  #saverTouch{position:absolute;inset:0}
+  #err{position:absolute;bottom:2vh;left:50%;transform:translateX(-50%);color:var(--dim);font-size:2.6vh}
+
+  @media (orientation: portrait){
+    #app{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);gap:4vh;padding:7vh 7vw 6vh}
+    #left{justify-content:flex-start;gap:3vh}
+    #greet{font-size:4.4vw}
+    #mid{margin-top:2vh}
+    #clock{font-size:29vw}
+    #sec{font-size:5.5vw;margin:3vw 0 0 2vw}
+    #date{font-size:6.6vw;margin-top:2vw}
+    #sub{font-size:3.5vw}
+    #note{font-size:4vw;margin-top:1vh}
+    #note svg{width:7vw;height:7vw}
+    #card{border-radius:6vw;padding:6vw 5vw 4.5vw;justify-content:space-around}
+    #now .ic svg{width:17vw;height:17vw}
+    #temp{font-size:16vw}
+    #cond .t{font-size:5vw}
+    #cond .s{font-size:3.3vw}
+    #hours{padding-top:4vw}
+    .h .tm{font-size:3.4vw}
+    .h svg{width:9vw;height:9vw}
+    .h .tp{font-size:4.4vw}
+    #sun svg{height:18vw}
+    #sunlbl{font-size:3.5vw}
+    #dot{width:3.5vw;height:3.5vw;top:3vh;right:5vw}
+  }
+
+  #handle{position:fixed;top:1.2vmin;left:50%;transform:translateX(-50%);width:9vmin;height:.8vmin;border-radius:1vmin;background:rgba(255,255,255,.14);z-index:6}
+  #scrim{position:fixed;inset:0;background:rgba(0,0,0,.6);opacity:0;pointer-events:none;transition:opacity .3s;z-index:7}
+  .sheet{position:fixed;left:50%;top:0;transform:translate(-50%,-115%);transition:transform .38s cubic-bezier(.2,.8,.2,1);z-index:8;background:rgba(20,23,31,.97);border:1px solid var(--line);border-top:0;border-radius:0 0 5vmin 5vmin;padding:4.5vmin 4.5vmin 3.5vmin;box-shadow:0 2vmin 6vmin rgba(0,0,0,.6)}
+  body.m-menu #menu, body.m-home #home{transform:translate(-50%,0)}
+  body.m-menu #scrim, body.m-home #scrim{opacity:1;pointer-events:auto}
+  .tiles{display:flex;gap:3.5vmin}
+  .tile{width:27vmin;height:29vmin;border-radius:4vmin;background:rgba(255,255,255,.05);border:1px solid var(--line);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2.2vmin;font-size:3.6vmin;color:var(--fg);transition:background .2s}
+  .tile:active{background:rgba(255,255,255,.13)}
+  .tile svg{width:9.5vmin;height:9.5vmin}
+  .tile small{font-size:2.6vmin;color:var(--mt);margin-top:-1.2vmin;text-align:center;padding:0 2vmin}
+  .rot{display:grid;grid-template-columns:repeat(3,6.6vmin);grid-template-rows:repeat(3,6.6vmin);align-items:center;justify-items:center}
+  .rot .ph{width:5.2vmin;height:8.4vmin;border:.35vmin solid #C9D0DE;border-radius:1vmin;position:relative}
+  .rot .ph:after{content:'';position:absolute;bottom:.5vmin;left:50%;transform:translateX(-50%);width:1.6vmin;height:.5vmin;border-radius:.5vmin;background:var(--ac)}
+  .rb{width:6vmin;height:6vmin;border-radius:50%;border:1px solid var(--line);display:flex;align-items:center;justify-content:center;background:rgba(255,255,255,.04)}
+  .rb i{width:1.4vmin;height:1.4vmin;border-radius:50%;background:var(--ac);opacity:.55}
+  .rb.on{background:rgba(125,211,252,.22);border-color:var(--ac)} .rb.on i{opacity:1}
+  #home h3{font-weight:400;font-size:4.2vmin;margin-bottom:3vmin}
+  #home .lamps{display:flex;gap:3.5vmin}
+  #home .lamp{width:30vmin;height:22vmin;border-radius:4vmin;background:rgba(255,255,255,.04);border:1px solid var(--line);display:flex;flex-direction:column;justify-content:center;align-items:center;gap:1.6vmin;font-size:3.4vmin;opacity:.45}
+  #home .lamp svg{width:8vmin;height:8vmin}
+  #home p{font-size:2.8vmin;color:var(--mt);margin-top:3vmin;max-width:64vmin}
+  #toast{position:fixed;left:50%;bottom:5vh;transform:translateX(-50%);background:rgba(30,34,44,.95);border:1px solid var(--line);border-radius:3vmin;padding:2vmin 4vmin;font-size:3.2vmin;opacity:0;transition:opacity .3s;z-index:12;pointer-events:none}
+  #toast.on{opacity:1}
+</style>
+</head>
+<body>
+<div id="bg"></div>
+<div id="app">
+  <div id="left">
+    <div id="greet"></div>
+    <div id="mid">
+      <div id="clockwrap"><div id="clock">--<span class="c">:</span>--</div><div id="sec"></div></div>
+      <div id="date"></div>
+      <div id="sub"></div>
+    </div>
+    <div id="note"></div>
+  </div>
+  <div id="card">
+    <div id="now"><div class="ic"></div><div id="temp">--°</div><div id="cond"><div class="t"></div><div class="s" id="s1"></div><div class="s" id="s2"></div></div></div>
+    <div id="hours"></div>
+    <div id="sun"><svg viewBox="0 0 300 58" preserveAspectRatio="xMidYMid meet"></svg><div id="sunlbl"></div></div>
+  </div>
+</div>
+<div id="dot"></div>
+<div id="downlist"></div>
+<div id="saver"><iframe id="frame" allow="autoplay" referrerpolicy="no-referrer"></iframe><div id="saverTouch"></div></div>
+<div id="err"></div>
+<div id="handle"></div>
+<div id="scrim"></div>
+<div id="menu" class="sheet"><div class="tiles">
+  <div class="tile" id="mSlide"><svg viewBox="0 0 24 24" fill="none" stroke="#C9D0DE" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="9" cy="9.5" r="1.8" fill="#FCD34D" stroke="none"/><path d="M3.5 17l5-5 4 4 3-3 5 5" stroke="#7DD3FC"/></svg><span>Slideshow</span><small id="mSlideSub">Frame album</small></div>
+  <div class="tile" id="mHome"><svg viewBox="0 0 24 24" fill="none" stroke="#C9D0DE" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.4 1.1 2.2h5c0-.8.4-1.6 1.1-2.2A6 6 0 0 0 12 3z" fill="rgba(252,211,77,.25)" stroke="#FCD34D"/></svg><span>Smart home</span><small>2 lamps</small></div>
+  <div class="tile" style="cursor:default"><div class="rot">
+    <span></span><div class="rb" data-r="2"><i></i></div><span></span>
+    <div class="rb" data-r="3"><i></i></div><div class="ph"></div><div class="rb" data-r="1"><i></i></div>
+    <span></span><div class="rb" data-r="0"><i></i></div><span></span>
+  </div><span>USB side</span></div>
+</div></div>
+<div id="home" class="sheet"><h3>Smart home</h3><div class="lamps">
+  <div class="lamp"><svg viewBox="0 0 24 24" fill="none" stroke="#C9D0DE" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.4 1.1 2.2h5c0-.8.4-1.6 1.1-2.2A6 6 0 0 0 12 3z" fill="rgba(252,211,77,.25)" stroke="#FCD34D"/></svg><span>Lamp 1</span></div><div class="lamp"><svg viewBox="0 0 24 24" fill="none" stroke="#C9D0DE" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.4 1.1 2.2h5c0-.8.4-1.6 1.1-2.2A6 6 0 0 0 12 3z" fill="rgba(252,211,77,.25)" stroke="#FCD34D"/></svg><span>Lamp 2</span></div>
+</div><p>Tapo control turns on once the panel is on the same Wi-Fi as the lamps.</p></div>
+<div id="toast"></div>
+
+<script>
+(function () {
+  var state = { frameUrl: '', idle: 120, down: [], lastTouch: Date.now(), saverOn: false, lux: null, wx: null, city: '' };
+  var DAYS = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+  var MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+  var mid = 0;
+  function $(id) { return document.getElementById(id); }
+  function pad(n) { return n < 10 ? '0' + n : '' + n; }
+  function hm(d) { return pad(d.getHours()) + ':' + pad(d.getMinutes()); }
+  function dur(ms) { var m = Math.max(0, Math.round(ms / 60000)); return (m >= 60 ? Math.floor(m / 60) + 'h ' : '') + (m % 60) + 'm'; }
+
+  // ---- icons (inline SVG, no emoji) ----
+  var CLOUD = '<g fill="#CBD5E1"><circle cx="24" cy="36" r="10"/><circle cx="36" cy="29" r="13"/><circle cx="47" cy="37" r="9"/><rect x="14" y="36" width="42" height="10" rx="5"/></g>';
+  var CLOUD_D = '<g fill="#8792A6"><circle cx="24" cy="36" r="10"/><circle cx="36" cy="29" r="13"/><circle cx="47" cy="37" r="9"/><rect x="14" y="36" width="42" height="10" rx="5"/></g>';
+  function sun(cx, cy, r) {
+    var s = '<g stroke="#FCD34D" stroke-width="3" stroke-linecap="round">';
+    for (var i = 0; i < 8; i++) { var a = i * Math.PI / 4;
+      s += '<line x1="' + (cx + Math.cos(a) * (r + 5)).toFixed(1) + '" y1="' + (cy + Math.sin(a) * (r + 5)).toFixed(1) + '" x2="' + (cx + Math.cos(a) * (r + 9)).toFixed(1) + '" y2="' + (cy + Math.sin(a) * (r + 9)).toFixed(1) + '"/>'; }
+    return s + '</g><circle cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="#FCD34D"/>';
+  }
+  function moon(cx, cy, r) {
+    var id = 'mk' + (++mid);
+    return '<mask id="' + id + '"><rect width="64" height="64" fill="#fff"/><circle cx="' + (cx + r * .55) + '" cy="' + (cy - r * .45) + '" r="' + (r * .82) + '" fill="#000"/></mask><circle cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="#C7D2FE" mask="url(#' + id + ')"/>';
+  }
+  function lines(col, pts) { var s = '<g stroke="' + col + '" stroke-width="3" stroke-linecap="round">'; pts.forEach(function (p) { s += '<line x1="' + p[0] + '" y1="' + p[1] + '" x2="' + p[2] + '" y2="' + p[3] + '"/>'; }); return s + '</g>'; }
+  function icon(code, day) {
+    var b;
+    if (code === 0) b = day ? sun(32, 32, 12) : moon(32, 32, 16);
+    else if (code <= 2) b = (day ? sun(22, 22, 8) : moon(22, 21, 11)) + CLOUD;
+    else if (code === 3) b = '<g transform="translate(6,-6) scale(.8)">' + CLOUD_D + '</g>' + CLOUD;
+    else if (code === 45 || code === 48) b = CLOUD + lines('#94A3B8', [[12, 53, 52, 53], [20, 59, 44, 59]]);
+    else if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) b = CLOUD + lines('#7DD3FC', [[24, 51, 20, 59], [34, 51, 30, 59], [44, 51, 40, 59]]);
+    else if ((code >= 71 && code <= 77) || code === 85 || code === 86) b = CLOUD + '<g fill="#fff"><circle cx="22" cy="54" r="2.6"/><circle cx="32" cy="58" r="2.6"/><circle cx="42" cy="54" r="2.6"/></g>';
+    else if (code >= 95) b = CLOUD + '<polygon points="35,43 26,55 32,55 28,64 41,50 35,50 39,43" fill="#FDE047"/>';
+    else b = CLOUD;
+    return '<svg viewBox="0 0 64 64">' + b + '</svg>';
+  }
+  function condText(c) {
+    if (c === 0) return 'Clear'; if (c === 1) return 'Mostly clear'; if (c === 2) return 'Partly cloudy'; if (c === 3) return 'Overcast';
+    if (c === 45 || c === 48) return 'Fog'; if (c >= 51 && c <= 57) return 'Drizzle'; if (c >= 61 && c <= 67) return 'Rain';
+    if (c >= 71 && c <= 77) return 'Snow'; if (c >= 80 && c <= 82) return 'Showers'; if (c === 85 || c === 86) return 'Snow showers';
+    if (c >= 95) return 'Thunderstorm'; return '';
+  }
+  function glowFor(code, day) {
+    if (!day) return 'rgba(60,80,170,.20)';
+    if (code <= 1) return 'rgba(255,170,60,.16)';
+    if (code >= 51 && code <= 82) return 'rgba(70,140,220,.18)';
+    if (code >= 95) return 'rgba(150,110,230,.18)';
+    return 'rgba(150,165,190,.12)';
+  }
+  function isoWeek(d) { var t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())); var n = t.getUTCDay() || 7; t.setUTCDate(t.getUTCDate() + 4 - n); var y = new Date(Date.UTC(t.getUTCFullYear(), 0, 1)); return Math.ceil(((t - y) / 864e5 + 1) / 7); }
+
+  // ---- clock ----
+  var lastMin = -1;
+  function tick() {
+    var d = new Date(), h = d.getHours();
+    $('clock').innerHTML = pad(h) + '<span class="c">:</span>' + pad(d.getMinutes());
+    $('sec').textContent = pad(d.getSeconds());
+    if (d.getMinutes() !== lastMin) {
+      lastMin = d.getMinutes();
+      $('date').textContent = DAYS[d.getDay()] + ', ' + d.getDate() + ' ' + MONTHS[d.getMonth()];
+      var doy = Math.floor((d - new Date(d.getFullYear(), 0, 0)) / 864e5);
+      $('sub').textContent = 'Week ' + isoWeek(d) + '  ·  Day ' + doy;
+      var g = h < 5 ? 'Good night' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : h < 22 ? 'Good evening' : 'Good night';
+      $('greet').innerHTML = g + (state.city ? ' · <b>' + state.city + '</b>' : '');
+      drawSun();
+    }
+    var night = (state.lux !== null && state.lux !== undefined) ? state.lux < 8 : (h >= 23 || h < 7);
+    document.body.classList.toggle('night', night);
+    if (!state.saverOn && state.frameUrl && (Date.now() - state.lastTouch) > state.idle * 1000) showSaver();
+  }
+
+  // ---- sun arc ----
+  function drawSun() {
+    var w = state.wx; if (!w || !w.daily || !w.daily.sunrise) return;
+    var now = new Date(), sr = new Date(w.daily.sunrise[0]), ss = new Date(w.daily.sunset[0]);
+    var sr2 = w.daily.sunrise[1] ? new Date(w.daily.sunrise[1]) : null;
+    var t = (now - sr) / (ss - sr), up = t >= 0 && t <= 1, tc = Math.max(0, Math.min(1, t));
+    var x0 = 14, x1 = 286, cx = 150, base = 50, cy = -22;
+    var px = (1 - tc) * (1 - tc) * x0 + 2 * (1 - tc) * tc * cx + tc * tc * x1;
+    var py = (1 - tc) * (1 - tc) * base + 2 * (1 - tc) * tc * cy + tc * tc * base;
+    var path = 'M' + x0 + ',' + base + ' Q' + cx + ',' + cy + ' ' + x1 + ',' + base;
+    var s = '<defs><clipPath id="sclip"><rect x="0" y="0" width="' + px.toFixed(1) + '" height="58"/></clipPath>' +
+      '<linearGradient id="sg" x1="0" x2="1"><stop offset="0" stop-color="#FDBA74"/><stop offset=".5" stop-color="#FCD34D"/><stop offset="1" stop-color="#FB923C"/></linearGradient></defs>' +
+      '<line x1="0" y1="' + base + '" x2="300" y2="' + base + '" stroke="rgba(255,255,255,.10)" stroke-width="1"/>' +
+      '<path d="' + path + '" fill="none" stroke="rgba(255,255,255,.16)" stroke-width="1.6" stroke-dasharray="3 5"/>';
+    if (up) s += '<path d="' + path + '" fill="none" stroke="url(#sg)" stroke-width="2.4" stroke-linecap="round" clip-path="url(#sclip)"/>';
+    if (up) s += '<circle cx="' + px.toFixed(1) + '" cy="' + py.toFixed(1) + '" r="9" fill="rgba(252,211,77,.18)"/><circle cx="' + px.toFixed(1) + '" cy="' + py.toFixed(1) + '" r="4.6" fill="#FCD34D"/>';
+    document.querySelector('#sun svg').innerHTML = s;
+    var midTxt;
+    if (t < 0) midTxt = 'Sunrise in ' + dur(sr - now);
+    else if (up) midTxt = 'Sunset in ' + dur(ss - now);
+    else midTxt = sr2 ? 'Sunrise in ' + dur(sr2 - now) : 'After sunset';
+    $('sunlbl').innerHTML = '<span>↑ ' + hm(sr) + '</span><span class="m">' + midTxt + '</span><span>↓ ' + hm(ss) + '</span>';
+  }
+
+  // ---- weather ----
+  function renderWx(w) {
+    if (!w || !w.current) return;
+    state.wx = w;
+    var cu = w.current, day = !!cu.is_day;
+    $('now').querySelector('.ic').innerHTML = icon(cu.weather_code, day);
+    $('temp').textContent = Math.round(cu.temperature_2m) + '°';
+    document.querySelector('#cond .t').textContent = condText(cu.weather_code);
+    var hi = Math.round(w.daily.temperature_2m_max[0]), lo = Math.round(w.daily.temperature_2m_min[0]);
+    $('s1').textContent = 'H ' + hi + '°  ·  L ' + lo + '°';
+    var bits = [];
+    if (cu.apparent_temperature !== undefined) bits.push('Feels ' + Math.round(cu.apparent_temperature) + '°');
+    if (cu.wind_speed_10m !== undefined) bits.push(Math.round(cu.wind_speed_10m) + ' km/h');
+    $('s2').textContent = bits.join('  ·  ');
+    document.documentElement.style.setProperty('--glow', glowFor(cu.weather_code, day));
+
+    // hourly: now + every 2 h for 10 h
+    var H = w.hourly || {}, times = H.time || [], idx = -1, pref = (cu.time || '').slice(0, 13);
+    for (var i = 0; i < times.length; i++) if (times[i].slice(0, 13) === pref) { idx = i; break; }
+    var out = '', bestP = 0, bestAt = null, snowy = false;
+    if (idx >= 0) {
+      for (var k = 0; k < 6; k++) {
+        var j = idx + k * 2; if (j >= times.length) break;
+        var code = k === 0 ? cu.weather_code : H.weather_code[j];
+        var tp = k === 0 ? cu.temperature_2m : H.temperature_2m[j];
+        var dj = k === 0 ? day : !!H.is_day[j];
+        var pp = H.precipitation_probability ? (H.precipitation_probability[j] || 0) : 0;
+        out += '<div class="h"><div class="tm">' + (k === 0 ? 'Now' : times[j].slice(11, 16)) + '</div>' + icon(code, dj) +
+               '<div class="tp">' + Math.round(tp) + '°</div><div class="bar"><i style="width:' + pp + '%"></i></div></div>';
+      }
+      for (var m = idx; m < Math.min(times.length, idx + 7); m++) {
+        var p = H.precipitation_probability[m] || 0;
+        if (p > bestP) { bestP = p; bestAt = m; snowy = (H.weather_code[m] >= 71 && H.weather_code[m] <= 86 && !(H.weather_code[m] >= 80 && H.weather_code[m] <= 82)); }
+      }
+    }
+    $('hours').innerHTML = out;
+
+    // left-bottom note: rain soon, else tomorrow
+    var note = $('note');
+    if (bestP >= 40 && bestAt !== null) {
+      var what = snowy ? 'Snow' : 'Rain';
+      note.className = 'rain';
+      note.innerHTML = icon(snowy ? 71 : 61, true) + '<span>' + what + (bestAt === idx ? ' likely now' : ' likely around ' + times[bestAt].slice(11, 16)) + ' · ' + bestP + '%</span>';
+    } else if (w.daily.temperature_2m_max.length > 1) {
+      note.className = '';
+      var tc = w.daily.weather_code ? w.daily.weather_code[1] : 3;
+      note.innerHTML = icon(tc, true) + '<span>Tomorrow · ' + condText(tc) + ' · ' + Math.round(w.daily.temperature_2m_max[1]) + '° / ' + Math.round(w.daily.temperature_2m_min[1]) + '°</span>';
+    }
+    drawSun();
+  }
+
+  function render(s) {
+    state.frameUrl = s.frame_url || ''; if ($('mSlideSub')) $('mSlideSub').textContent = s.frame_album ? (s.frame_album.count + ' photos') : 'Create "Frame" album';
+    state.idle = s.idle_seconds || 120;
+    state.down = s.down || [];
+    state.city = s.city || '';
+    if (s.sensor && typeof s.sensor.lux === 'number' && (Date.now() / 1000 - (s.sensor.ts || 0)) < 120) state.lux = s.sensor.lux; else state.lux = null;
+    renderWx(s.weather);
+    lastMin = -1; tick();
+    $('dot').style.display = state.down.length ? 'block' : 'none';
+    $('downlist').innerHTML = state.down.map(function (n) { return '● ' + n + ' is down'; }).join('<br>');
+    $('err').textContent = '';
+  }
+
+  function load() {
+    fetch('/api/panel/summary', { cache: 'no-store' })
+      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      .then(render)
+      .catch(function () { $('err').textContent = 'offline · retrying'; });
+  }
+
+  // OLED care: drift the layout a few px every 10 min
+  function nudge() { $('app').style.transform = 'translate(' + Math.round((Math.random() - .5) * 24) + 'px,' + Math.round((Math.random() - .5) * 14) + 'px)'; }
+
+  function showSaver() { var s = frameSrc(); if (!s) return false; var f = $('frame'); if (f.getAttribute('src') !== s) f.setAttribute('src', s); $('saver').style.display = 'block'; state.saverOn = true; closeSheets(); return true; }
+  function hideSaver() { $('saver').style.display = 'none'; state.saverOn = false; state.lastTouch = Date.now(); }
+  function touched() { state.lastTouch = Date.now(); }
+
+  ['touchstart', 'mousedown', 'keydown'].forEach(function (ev) { document.addEventListener(ev, touched, { passive: true }); });
+  $('saverTouch').addEventListener('click', hideSaver);
+  $('saverTouch').addEventListener('touchstart', function (e) { e.preventDefault(); hideSaver(); }, { passive: false });
+  $('dot').addEventListener('click', function () { var l = $('downlist'); l.style.display = l.style.display === 'block' ? 'none' : 'block'; });
+  window.polarisPanel = { showSaver: showSaver, hideSaver: hideSaver, touched: touched };
+
+
+  // ---- auto-reload when the panel page is updated on the server (checked every 5 min) ----
+  var pageSig = null;
+  function sig(t) { var x = 0; for (var i = 0; i < t.length; i++) { x = (x * 31 + t.charCodeAt(i)) | 0; } return t.length + ':' + x; }
+  function checkUpdate() { fetch('/panel', { cache: 'no-store' }).then(function (r) { return r.ok ? r.text() : null; }).then(function (t) { if (!t) return; var s = sig(t); if (pageSig === null) pageSig = s; else if (s !== pageSig) location.reload(); }).catch(function () {}); }
+  checkUpdate(); setInterval(checkUpdate, 300000);
+
+  // ---- drop-down menu ----
+  var menuTimer = null;
+  function openSheet(name) { document.body.classList.remove('m-menu', 'm-home'); document.body.classList.add('m-' + name); armClose(); markRot(); }
+  function closeSheets() { document.body.classList.remove('m-menu', 'm-home'); }
+  function armClose() { clearTimeout(menuTimer); menuTimer = setTimeout(closeSheets, 12000); }
+  function toast(t) { var x = $('toast'); x.textContent = t; x.classList.add('on'); setTimeout(function () { x.classList.remove('on'); }, 3500); }
+  $('left').addEventListener('click', function () { openSheet('menu'); });
+  $('handle').addEventListener('click', function () { openSheet('menu'); });
+  var ty = null;
+  document.addEventListener('touchstart', function (e) { var y = e.touches[0].clientY; ty = y < innerHeight * 0.12 ? y : null; }, { passive: true });
+  document.addEventListener('touchmove', function (e) { if (ty !== null && e.touches[0].clientY - ty > innerHeight * 0.08) { ty = null; openSheet('menu'); } }, { passive: true });
+  $('scrim').addEventListener('click', closeSheets);
+  ['menu', 'home'].forEach(function (id) { $(id).addEventListener('click', function (e) { e.stopPropagation(); armClose(); }); });
+  $('mSlide').addEventListener('click', function () { closeSheets(); if (!showSaver()) toast('Add photos to the "Frame" album in Immich'); });
+  $('mHome').addEventListener('click', function () { openSheet('home'); });
+  function curRot() { try { var v = localStorage.getItem('rot'); if (v !== null) return v; } catch (e) {} return innerWidth > innerHeight ? '1' : '0'; }
+  function markRot() { var r = curRot(); Array.prototype.forEach.call(document.querySelectorAll('.rb'), function (b) { b.classList.toggle('on', b.getAttribute('data-r') === r); }); }
+  Array.prototype.forEach.call(document.querySelectorAll('.rb'), function (b) {
+    b.addEventListener('click', function () {
+      var r = b.getAttribute('data-r'); try { localStorage.setItem('rot', r); } catch (e) {}
+      markRot();
+      fetch('/api/panel/rotate?to=' + r, { method: 'POST' }).then(function (x) { if (!x.ok) throw 0; closeSheets(); })
+        .catch(function () { toast('Rotate unavailable - turn on Wireless debugging'); });
+    });
+  });
+  // slideshow follows orientation (landscape photos in landscape, portrait in portrait)
+  function frameSrc() { return state.frameUrl ? state.frameUrl + '&layout=' + (innerWidth > innerHeight ? 'landscape' : 'portrait') : ''; }
+  window.addEventListener('resize', function () { if (state.saverOn) { var f = $('frame'), s = frameSrc(); if (f.getAttribute('src') !== s) f.setAttribute('src', s); } });
+  tick(); load(); nudge();
+  setInterval(tick, 1000);
+  setInterval(load, 60000);
+  setInterval(nudge, 600000);
+  setTimeout(function () { location.reload(); }, 6 * 3600 * 1000);
+})();
+</script>
+</body>
+</html>

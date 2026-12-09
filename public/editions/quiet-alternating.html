@@ -1,0 +1,887 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Panel · Quiet Alternating</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Outfit:wght@300;400;500&family=Plus+Jakarta+Sans:wght@400;500&display=swap">
+<style>
+  :root {
+    --bg: #020305;
+    --fg: #F3F2EE;
+    --fg-soft: #C2C5CC;
+    --mt: #7C828E;
+    --accent: #EAB354;
+    --sky: #74B9FF;
+    --rd: #F87171;
+    --line: rgba(255, 255, 255, 0.09);
+    --lume: #DCD0AE;
+    --sheet: rgba(11, 13, 18, 0.97);
+    --ease: cubic-bezier(0.16, 1, 0.3, 1);
+    --lux-bright: 1;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; user-select: none; }
+  html, body {
+    height: 100%; width: 100%; max-width: 100vw; background: var(--bg); color: var(--fg);
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif; overflow: hidden;
+    -webkit-font-smoothing: antialiased; transition: background 1.4s ease;
+  }
+  button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  #app {
+    position: fixed; inset: 0;
+    filter: brightness(var(--lux-bright, 1));
+    transition: transform 60s linear, filter 1.8s ease;
+  }
+
+  /* ---- Two Full-Screen Alternating Scenes ---- */
+  .scene {
+    position: absolute; inset: 0;
+    opacity: 0; pointer-events: none;
+    transform: translateY(6px);
+    transition: opacity 0.65s var(--ease), transform 0.65s var(--ease);
+  }
+  body.view-clock #sceneClock,
+  body.view-wx #sceneWx {
+    opacity: 1; pointer-events: auto; transform: translateY(0);
+  }
+
+  /* ---- Scene 1: Full-Screen Minimal Clock (Proportional Scale) ---- */
+  #sceneClock {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: clamp(16px, 4.5vh, 36px) clamp(18px, 3.6vw, 38px);
+    text-align: center; cursor: pointer;
+  }
+  #clockMain {
+    display: inline-flex; align-items: baseline; justify-content: center;
+    gap: clamp(10px, 1.8vw, 18px); line-height: 0.88;
+  }
+  #clock {
+    font-family: 'Outfit', system-ui, sans-serif;
+    font-size: clamp(104px, min(58vh, 28vw), 260px);
+    font-weight: 300; letter-spacing: -0.04em;
+    font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
+  body.hide-sec #clock {
+    font-size: clamp(112px, min(62vh, 32vw), 280px);
+  }
+  body.hide-sec #sec { display: none; }
+  #clock .c { opacity: 0.48; }
+  #sec {
+    font-family: 'IBM Plex Mono', monospace;
+    font-size: clamp(22px, min(9.5vh, 5vw), 42px); font-weight: 400;
+    color: var(--mt); font-variant-numeric: tabular-nums;
+  }
+  #clockSub {
+    margin-top: clamp(14px, 4.6vh, 30px);
+    font-size: clamp(14px, 4.5vh, 20px); font-weight: 400;
+    color: var(--mt); letter-spacing: 0.01em;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 92vw;
+  }
+  #clockSub strong { color: var(--fg-soft); font-weight: 500; }
+  #clockSub .sub-sep { opacity: 0.55; margin: 0 0.35em; }
+
+  /* ---- Scene 2: Full-Screen Clean Weather Glance ---- */
+  #sceneWx {
+    display: flex; flex-direction: column; justify-content: space-between;
+    padding: clamp(14px, 3.6vh, 26px) clamp(18px, 3.8vw, 36px) clamp(14px, 3.6vh, 22px);
+    gap: clamp(6px, 1.8vh, 14px); cursor: pointer;
+  }
+  #wxHead {
+    display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+    padding-bottom: clamp(6px, 1.6vh, 10px); border-bottom: 1px solid var(--line);
+    font-size: clamp(12.5px, 3.4vh, 15px); color: var(--mt);
+  }
+  #wxCity { color: var(--fg-soft); font-weight: 500; }
+  #wxClockMini { font-family: 'IBM Plex Mono', monospace; font-variant-numeric: tabular-nums; }
+
+  #wxHero {
+    display: flex; align-items: center; gap: clamp(14px, 2.6vw, 26px); min-width: 0;
+  }
+  #wxHero .ic svg { width: clamp(56px, 18vh, 88px); height: clamp(56px, 18vh, 88px); display: block; flex: none; }
+  #temp {
+    font-family: 'Outfit', system-ui, sans-serif;
+    font-size: clamp(64px, 26vh, 118px); font-weight: 300; line-height: 0.88;
+    letter-spacing: -0.04em; font-variant-numeric: tabular-nums;
+  }
+  #cond { margin-left: auto; text-align: right; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+  #cond .t { font-size: clamp(18px, 5.4vh, 28px); font-weight: 500; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #cond .s { font-family: 'IBM Plex Mono', monospace; font-size: clamp(12px, 3.3vh, 16px); color: var(--mt); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+  #hours {
+    display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px;
+    padding: clamp(10px, 2.6vh, 18px) 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line);
+  }
+  .h { display: flex; flex-direction: column; align-items: center; gap: clamp(4px, 1vh, 8px); }
+  .h .tm { font-family: 'IBM Plex Mono', monospace; font-size: clamp(11.5px, 3vh, 14px); color: var(--mt); font-variant-numeric: tabular-nums; }
+  .h .tm.now { color: var(--accent); font-weight: 500; }
+  .h svg { width: clamp(28px, 8vh, 42px); height: clamp(28px, 8vh, 42px); }
+  .h .tp { font-family: 'IBM Plex Mono', monospace; font-size: clamp(14.5px, 4vh, 19px); font-weight: 500; font-variant-numeric: tabular-nums; }
+  .h .bar { width: 62%; height: 3px; border-radius: 2px; background: rgba(255,255,255,0.08); overflow: hidden; }
+  .h .bar i { display: block; height: 100%; background: var(--sky); }
+
+  #wxFoot {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    font-size: clamp(12.5px, 3.4vh, 16px); color: var(--fg-soft);
+  }
+  #note { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  #note.rain { color: var(--sky); }
+  #note svg { width: clamp(18px, 4.4vh, 22px); height: clamp(18px, 4.4vh, 22px); flex: none; }
+  #note span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #sunTxt { font-family: 'IBM Plex Mono', monospace; font-size: clamp(11.5px, 3vh, 14.5px); color: var(--mt); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #sunTxt strong { color: var(--fg-soft); font-weight: 500; }
+
+  /* Subtle 1.5px bottom cycle thread */
+  #cycleThread {
+    position: fixed; left: 0; right: 0; bottom: 0; height: 1.5px;
+    background: rgba(255, 255, 255, 0.04); pointer-events: none; z-index: 4;
+    filter: brightness(var(--lux-bright, 1));
+    transition: opacity 0.8s ease, filter 1.8s ease;
+  }
+  #cycleFill {
+    height: 100%; width: 0%; background: rgba(255, 255, 255, 0.24);
+    transition: width 1s linear;
+  }
+  body.view-wx #cycleFill { background: rgba(234, 179, 84, 0.48); }
+
+  /* ---- Night Lume Mode (Pure OLED Black) ---- */
+  body.night { background: #000000; }
+  body.night #clock, body.night #temp { color: var(--lume); text-shadow: 0 0 12px rgba(220, 208, 174, 0.14); }
+  body.night #clock .c,
+  body.night #sec,
+  body.night #clockSub,
+  body.night #wxHead,
+  body.night #wxHero .ic,
+  body.night #cond,
+  body.night #hours,
+  body.night #wxFoot { opacity: 0.5; }
+  body.night #wxHead, body.night #hours { border-color: rgba(220, 208, 174, 0.1); }
+  body.night #cycleThread { opacity: 0; }
+  body.night #handleBtn i { opacity: 0.28; }
+
+  /* ---- Controls & Sheets ---- */
+  #handleBtn { position: fixed; top: 0; left: 50%; transform: translateX(-50%); width: 140px; height: 34px; display: flex; align-items: flex-start; justify-content: center; padding-top: 7px; z-index: 6; }
+  #handleBtn i { display: block; width: 48px; height: 4px; border-radius: 99px; background: rgba(255, 255, 255, 0.24); transition: opacity 0.8s ease; }
+  #dot { position: fixed; top: 10px; right: 14px; min-height: 34px; padding: 5px 12px; border-radius: 99px; background: rgba(248, 113, 113, 0.16); border: 1px solid rgba(248, 113, 113, 0.4); color: #FCA5A5; font-family: 'IBM Plex Mono', monospace; font-size: 12px; display: none; align-items: center; gap: 6px; z-index: 6; }
+  #dot i { width: 7px; height: 7px; border-radius: 50%; background: var(--rd); }
+  #downlist { position: fixed; top: 50px; right: 14px; background: var(--sheet); border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; font-size: 13px; line-height: 1.6; display: none; max-width: 260px; z-index: 9; }
+  #downlist .dl-title { font-family: 'IBM Plex Mono', monospace; font-size: 11px; color: var(--accent); margin-bottom: 4px; }
+  #err { position: fixed; top: 10px; left: 14px; font-family: 'IBM Plex Mono', monospace; font-size: 11.5px; color: var(--mt); background: var(--sheet); border: 1px solid var(--line); border-radius: 99px; padding: 5px 12px; display: none; z-index: 6; }
+  #err.on { display: block; }
+  #saver { position: fixed; inset: 0; background: #000; opacity: 0; pointer-events: none; transition: opacity 0.45s ease; z-index: 10; }
+  #saver.on { opacity: 1; pointer-events: auto; }
+  #saver iframe { width: 100%; height: 100%; border: 0; }
+  #saverTouch { position: absolute; inset: 0; }
+  #saverHint { position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); padding: 7px 16px; border-radius: 99px; background: rgba(0, 0, 0, 0.72); border: 1px solid var(--line); font-size: 13px; color: var(--fg-soft); opacity: 0; transition: opacity 0.35s ease; }
+  #saverHint.show { opacity: 1; }
+  #scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.65); backdrop-filter: blur(4px); opacity: 0; pointer-events: none; transition: opacity 0.25s; z-index: 7; }
+  .sheet { position: fixed; left: 50%; top: 0; width: min(636px, 95vw); max-height: 94vh; overflow-y: auto; transform: translate(-50%, -115%); transition: transform 0.34s var(--ease); z-index: 8; background: var(--sheet); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 22px 22px; padding: 12px 16px 14px; box-shadow: 0 22px 60px rgba(0,0,0,0.8); }
+  body.m-menu #menu, body.m-home #home { transform: translate(-50%, 0); }
+  body.m-menu #scrim, body.m-home #scrim { opacity: 1; pointer-events: auto; }
+  .sh-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; gap: 8px; }
+  .sh-title { display: flex; align-items: baseline; gap: 10px; font-family: 'Outfit', sans-serif; font-size: 17px; font-weight: 500; min-width: 0; }
+  .lux-readout { font-family: 'IBM Plex Mono', monospace; font-size: 11px; color: var(--mt); font-weight: 400; white-space: nowrap; }
+  .sh-actions { display: flex; gap: 6px; flex: none; }
+  .icon-btn { min-width: 36px; min-height: 33px; padding: 0 10px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-size: 12px; color: var(--fg-soft); border: 1px solid var(--line); background: rgba(255,255,255,0.03); white-space: nowrap; }
+  .icon-btn.active { border-color: var(--accent); color: var(--accent); background: rgba(234,179,84,0.1); }
+  .icon-btn svg { width: 14px; height: 14px; }
+  .tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .tile { min-height: 74px; border-radius: 13px; background: rgba(255,255,255,0.03); border: 1px solid var(--line); padding: 8px 6px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; text-align: center; }
+  .tile svg.ic { width: 22px; height: 22px; }
+  .tile .lbl { font-size: 12.5px; font-weight: 500; }
+  .tile small { font-family: 'IBM Plex Mono', monospace; font-size: 10.5px; color: var(--mt); }
+  .cycle-panel { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 7px; }
+  .cycle-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .cycle-title { font-size: 12px; font-weight: 500; color: var(--fg-soft); }
+  .cycle-actions { display: flex; gap: 6px; }
+  .cycle-box { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .stepper { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: rgba(255,255,255,0.03); border: 1px solid var(--line); border-radius: 11px; padding: 6px 9px; }
+  .stepper-lbl { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+  .stepper-lbl span { font-size: 12px; font-weight: 500; color: var(--fg-soft); }
+  .stepper-lbl small { font-family: 'IBM Plex Mono', monospace; font-size: 10px; color: var(--mt); }
+  .stepper-ctrl { display: flex; align-items: center; gap: 5px; flex: none; }
+  .step-btn { width: 32px; height: 32px; border-radius: 8px; border: 1px solid var(--line); background: rgba(255,255,255,0.04); color: var(--fg); font-family: 'IBM Plex Mono', monospace; font-size: 15px; display: inline-flex; align-items: center; justify-content: center; }
+  .step-btn:active { background: rgba(234,179,84,0.18); border-color: var(--accent); }
+  .step-val { font-family: 'IBM Plex Mono', monospace; font-size: 12.5px; font-weight: 500; color: var(--accent); min-width: 44px; text-align: center; font-variant-numeric: tabular-nums; }
+  .opt-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .opt-row .icon-btn { width: 100%; min-height: 32px; padding: 0 8px; font-size: 11.5px; }
+  .rot { display: grid; grid-template-columns: 24px 24px 24px; grid-template-rows: 22px 24px 22px; align-items: center; justify-items: center; gap: 1px; }
+  .rot .ph { width: 15px; height: 22px; border: 1.6px solid var(--fg-soft); border-radius: 3px; position: relative; }
+  .rot .ph::after { content: ''; position: absolute; bottom: 2px; left: 50%; transform: translateX(-50%); width: 6px; height: 2.5px; background: var(--accent); border-radius: 2px; }
+  .rb { width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--line); display: flex; align-items: center; justify-content: center; }
+  .rb i { width: 6px; height: 6px; border-radius: 50%; background: var(--mt); }
+  .rb.on { border-color: var(--accent); background: rgba(234,179,84,0.16); }
+  .rb.on i { background: var(--accent); }
+  #home .lamps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  #home .lamp { min-height: 108px; border-radius: 14px; border: 1px solid var(--line); padding: 16px; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 6px; opacity: 0.68; }
+  #home .lamp svg { width: 30px; height: 30px; }
+  #home .lamp span { font-size: 14px; font-weight: 500; }
+  #home .lamp small { font-family: 'IBM Plex Mono', monospace; font-size: 11.5px; color: var(--mt); }
+  #home .home-note { font-size: 13px; color: var(--mt); margin-top: 12px; }
+  #toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: var(--sheet); border: 1px solid var(--line); border-radius: 99px; padding: 8px 18px; font-size: 13px; opacity: 0; transition: opacity 0.25s; z-index: 12; pointer-events: none; }
+  #toast.on { opacity: 1; }
+
+  @media (orientation: portrait) {
+    #clock { font-size: clamp(86px, 27vw, 130px); }
+    body.hide-sec #clock { font-size: clamp(94px, 30vw, 146px); }
+    #sec { font-size: clamp(18px, 5.6vw, 25px); }
+    #clockSub {
+      white-space: normal; line-height: 1.5; max-width: 88vw;
+      font-size: clamp(14.5px, 4vw, 17px);
+    }
+    #clockSub .sub-break { display: block; height: 2px; }
+    #clockSub .sub-sep-break { display: none; }
+    #sceneWx { padding: 34px 22px 24px; justify-content: space-between; }
+    #wxHero { gap: 14px; }
+    #wxHero .ic svg { width: 64px; height: 64px; }
+    #temp { font-size: clamp(64px, 21vw, 96px); }
+    #cond .t { font-size: 21px; }
+    #cond .s { font-size: 13.5px; }
+    #hours { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px 10px; padding: 22px 0; }
+    .h .tm { font-size: 13px; }
+    .h svg { width: 38px; height: 38px; }
+    .h .tp { font-size: 18px; }
+    #wxFoot { flex-direction: column; align-items: flex-start; gap: 10px; font-size: 14.5px; }
+    #sunTxt { font-size: 13px; }
+    .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .rot-tile { grid-column: span 2; }
+    .cycle-box { grid-template-columns: minmax(0, 1fr); }
+    .opt-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .opt-row #mBright { grid-column: span 2; }
+  }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; } }
+</style>
+</head>
+<body class="view-clock">
+<div id="app">
+  <!-- Scene 1: Full-screen simple, clean, no-showoff clock -->
+  <section id="sceneClock" class="scene" aria-label="Clock display, tap to preview weather, hold for controls">
+    <div id="clockMain">
+      <div id="clock">--<span class="c">:</span>--</div>
+      <div id="sec">--</div>
+    </div>
+    <div id="clockSub"></div>
+  </section>
+
+  <!-- Scene 2: Full-screen clean weather glance -->
+  <section id="sceneWx" class="scene" aria-label="Weather view, tap to return to clock, hold for controls">
+    <div id="wxHead">
+      <span id="wxCity">Local</span>
+      <span id="wxClockMini">--:--</span>
+    </div>
+
+    <div id="wxHero">
+      <div class="ic"></div>
+      <div id="temp">--°</div>
+      <div id="cond">
+        <div class="t"></div>
+        <div class="s" id="s1"></div>
+        <div class="s" id="s2"></div>
+      </div>
+    </div>
+
+    <div id="hours"></div>
+
+    <div id="wxFoot">
+      <div id="note"></div>
+      <div id="sunTxt"></div>
+    </div>
+  </section>
+</div>
+
+<div id="cycleThread" aria-hidden="true"><div id="cycleFill"></div></div>
+
+<button id="handleBtn" type="button" aria-label="Open panel menu"><i></i></button>
+<button id="dot" type="button" aria-label="Service alerts"><i></i><span id="dotCount"></span></button>
+<div id="downlist"></div>
+<button id="err" type="button"></button>
+
+<div id="saver" aria-hidden="true"><iframe id="frame" allow="autoplay" referrerpolicy="no-referrer"></iframe><div id="saverTouch"></div><div id="saverHint">Tap anywhere to return</div></div>
+<div id="scrim"></div>
+<div id="menu" class="sheet">
+  <div class="sh-head">
+    <div class="sh-title"><span>Controls</span><span class="lux-readout" id="luxReadout">Sensor · Auto</span></div>
+    <div class="sh-actions">
+      <button id="mReload" class="icon-btn" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg><span>Reload</span></button>
+      <button class="icon-btn close-sheet" type="button" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+    </div>
+  </div>
+  <div class="tiles">
+    <button class="tile" id="mSlide" type="button"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="#C2C5CC" stroke-width="1.5"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="9" cy="9.5" r="1.8" fill="#EAB354" stroke="none"/><path d="M3.5 17l5-5 4 4 3-3 5 5" stroke="#74B9FF"/></svg><span class="lbl">Slideshow</span><small id="mSlideSub">Frame album</small></button>
+    <button class="tile" id="mHome" type="button"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="#C2C5CC" stroke-width="1.5"><path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.4 1.1 2.2h5c0-.8.4-1.6 1.1-2.2A6 6 0 0 0 12 3z" fill="rgba(234,179,84,.22)" stroke="#EAB354"/></svg><span class="lbl">Smart home</span><small>2 lamps</small></button>
+    <div class="tile rot-tile"><div class="rot"><span></span><button class="rb" type="button" data-r="2" aria-label="USB top"><i></i></button><span></span><button class="rb" type="button" data-r="3" aria-label="USB left"><i></i></button><div class="ph"></div><button class="rb" type="button" data-r="1" aria-label="USB right"><i></i></button><span></span><button class="rb" type="button" data-r="0" aria-label="USB bottom"><i></i></button><span></span></div><span class="lbl">USB side</span><small id="rotSub">Orientation</small></div>
+  </div>
+  <div class="cycle-panel">
+    <div class="cycle-head">
+      <span class="cycle-title">Screen switch timing</span>
+      <div class="cycle-actions">
+        <button id="mSwitch" class="icon-btn" type="button"><span>Show weather</span></button>
+        <button id="mCycle" class="icon-btn active" type="button"><span>Auto-cycle · On</span></button>
+      </div>
+    </div>
+    <div class="cycle-box">
+      <div class="stepper">
+        <div class="stepper-lbl"><span>Clock hold</span><small>Before weather</small></div>
+        <div class="stepper-ctrl">
+          <button class="step-btn" id="clkMinus" type="button" aria-label="Decrease clock duration">−</button>
+          <span class="step-val" id="clkDurVal">30s</span>
+          <button class="step-btn" id="clkPlus" type="button" aria-label="Increase clock duration">+</button>
+        </div>
+      </div>
+      <div class="stepper">
+        <div class="stepper-lbl"><span>Weather hold</span><small>Before clock</small></div>
+        <div class="stepper-ctrl">
+          <button class="step-btn" id="wxMinus" type="button" aria-label="Decrease weather duration">−</button>
+          <span class="step-val" id="wxDurVal">10s</span>
+          <button class="step-btn" id="wxPlus" type="button" aria-label="Increase weather duration">+</button>
+        </div>
+      </div>
+    </div>
+    <div class="opt-row">
+      <button id="mSec" class="icon-btn active" type="button"><span>Seconds · On</span></button>
+      <button id="mNightLock" class="icon-btn active" type="button"><span>Night · Clock only</span></button>
+      <button id="mBright" class="icon-btn active" type="button"><span>Sensor dim · Auto</span></button>
+    </div>
+  </div>
+</div>
+<div id="home" class="sheet">
+  <div class="sh-head"><div class="sh-title"><button id="homeBack" class="icon-btn" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m15 18-6-6 6-6"/></svg></button><span>Smart Home</span></div><button class="icon-btn close-sheet" type="button" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
+  <div class="lamps"><div class="lamp"><svg viewBox="0 0 24 24" fill="none" stroke="#EAB354" stroke-width="1.5"><path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.4 1.1 2.2h5c0-.8.4-1.6 1.1-2.2A6 6 0 0 0 12 3z" fill="rgba(234,179,84,.18)"/></svg><span>Lamp 1</span><small>Tapo L530 · Standby</small></div><div class="lamp"><svg viewBox="0 0 24 24" fill="none" stroke="#EAB354" stroke-width="1.5"><path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.4 1.1 2.2h5c0-.8.4-1.6 1.1-2.2A6 6 0 0 0 12 3z" fill="rgba(234,179,84,.18)"/></svg><span>Lamp 2</span><small>Tapo L530 · Standby</small></div></div>
+  <p class="home-note">Tapo control turns on once the panel joins the same Wi-Fi network as the bulbs.</p>
+</div>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(function () {
+  function readInt(key, def, min, max) {
+    try {
+      var v = parseInt(localStorage.getItem(key), 10);
+      if (!isNaN(v) && v >= min && v <= max) return v;
+    } catch (e) {}
+    return def;
+  }
+  function readBool(key, def) {
+    try {
+      var v = localStorage.getItem(key);
+      if (v === '0') return false;
+      if (v === '1') return true;
+    } catch (e) {}
+    return def;
+  }
+
+  var state = {
+    frameUrl: '', idle: 120, down: [], lastTouch: Date.now(), saverOn: false,
+    deviceLux: null, deviceLuxTs: 0, serverLux: null, serverLuxTs: 0,
+    emaLux: null, luxSrc: '', brightPct: 100, isNight: false,
+    wx: null, city: '', rotating: false,
+    scene: 'clock', elapsed: 0,
+    clockDur: readInt('panel_clock_dur', 30, 5, 300),
+    wxDur: readInt('panel_wx_dur', 10, 5, 180),
+    autoCycle: readBool('panel_cycle_on', true),
+    showSec: readBool('panel_show_sec', true),
+    nightLock: readBool('panel_night_lock', true),
+    sensorDim: readBool('panel_sensor_dim', true)
+  };
+  var DAYS = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+  var MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+  var ROT_LABELS = { '0': 'Bottom', '1': 'Right', '2': 'Top', '3': 'Left' };
+  var mid = 0;
+
+  function $(id) { return document.getElementById(id); }
+  function pad(n) { return n < 10 ? '0' + n : '' + n; }
+  function hm(d) { return pad(d.getHours()) + ':' + pad(d.getMinutes()); }
+  function dur(ms) { var m = Math.max(0, Math.round(ms / 60000)); return (m >= 60 ? Math.floor(m / 60) + 'h ' : '') + (m % 60) + 'm'; }
+  function fmtSec(sec) { return sec >= 60 ? (Math.floor(sec / 60) + 'm' + (sec % 60 ? ' ' + (sec % 60) + 's' : '')) : (sec + 's'); }
+  function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return { '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]; }); }
+
+  /* ---- Ambient Sensor Brightness & Night Hysteresis ---- */
+  function activeLux() {
+    var now = Date.now();
+    if (state.deviceLux !== null && (now - state.deviceLuxTs) < 20000) {
+      state.luxSrc = 'sensor';
+      return state.deviceLux;
+    }
+    if (state.serverLux !== null && (now - state.serverLuxTs) < 120000) {
+      state.luxSrc = 'hub';
+      return state.serverLux;
+    }
+    state.luxSrc = 'time';
+    return null;
+  }
+
+  function lerp(a, b, t) { return a + (b - a) * Math.max(0, Math.min(1, t)); }
+
+  function luxToBrightness(lux, nightSched) {
+    if (!state.sensorDim) return 1;
+    if (lux === null) return nightSched ? 0.55 : 1;
+    if (lux >= 180) return 1;
+    if (lux >= 35) return lerp(0.80, 1.0, (lux - 35) / 145);
+    if (lux >= 8) return lerp(0.62, 0.80, (lux - 8) / 27);
+    if (lux >= 2) return lerp(0.48, 0.62, (lux - 2) / 6);
+    return lerp(0.30, 0.48, Math.max(0, lux) / 2);
+  }
+
+  function applyLight(forceSnap) {
+    var now = new Date(), h = now.getHours();
+    var nightSched = (h >= 23 || h < 7);
+    var rawLux = activeLux();
+
+    if (rawLux === null) {
+      state.emaLux = null;
+      state.isNight = nightSched;
+    } else {
+      if (state.emaLux === null || forceSnap) state.emaLux = rawLux;
+      else state.emaLux = state.emaLux * 0.65 + rawLux * 0.35;
+
+      // Hysteresis around 8 lux prevents flicker in borderline lighting
+      if (state.isNight) {
+        if (state.emaLux > 11) state.isNight = false;
+      } else {
+        if (state.emaLux < 7.5) state.isNight = true;
+      }
+    }
+
+    var b = luxToBrightness(state.emaLux, state.isNight);
+    state.brightPct = Math.round(b * 100);
+    document.documentElement.style.setProperty('--lux-bright', b.toFixed(3));
+    document.body.classList.toggle('night', state.isNight);
+
+    var rd = $('luxReadout');
+    if (rd) {
+      if (!state.sensorDim) {
+        rd.textContent = 'Full · 100%';
+      } else if (state.emaLux !== null) {
+        var lxStr = state.emaLux >= 10 ? Math.round(state.emaLux) : state.emaLux.toFixed(1);
+        rd.textContent = lxStr + ' lx · ' + state.brightPct + '%';
+      } else {
+        rd.textContent = (state.isNight ? 'Night' : 'Day') + ' · ' + state.brightPct + '%';
+      }
+    }
+  }
+
+  function initAmbientSensor() {
+    if (!('AmbientLightSensor' in window)) return;
+    try {
+      var sensor = new window.AmbientLightSensor({ frequency: 1 });
+      sensor.addEventListener('reading', function () {
+        if (typeof sensor.illuminance === 'number' && !isNaN(sensor.illuminance)) {
+          var first = state.deviceLux === null;
+          state.deviceLux = Math.max(0, sensor.illuminance);
+          state.deviceLuxTs = Date.now();
+          applyLight(first);
+        }
+      });
+      sensor.addEventListener('error', function () {});
+      sensor.start();
+    } catch (e) {}
+  }
+
+  /* ---- Weather Icons ---- */
+  var CLOUD = '<g fill="#D7DBE2"><circle cx="24" cy="36" r="10"/><circle cx="36" cy="29" r="13"/><circle cx="47" cy="37" r="9"/><rect x="14" y="36" width="42" height="10" rx="5"/></g>';
+  var CLOUD_D = '<g fill="#7C828E"><circle cx="24" cy="36" r="10"/><circle cx="36" cy="29" r="13"/><circle cx="47" cy="37" r="9"/><rect x="14" y="36" width="42" height="10" rx="5"/></g>';
+  function sunIc(cx, cy, r) {
+    var s = '<g stroke="#EAB354" stroke-width="2.6" stroke-linecap="round">';
+    for (var i = 0; i < 8; i++) { var a = i * Math.PI / 4; s += '<line x1="' + (cx + Math.cos(a)*(r+4.5)).toFixed(1) + '" y1="' + (cy + Math.sin(a)*(r+4.5)).toFixed(1) + '" x2="' + (cx + Math.cos(a)*(r+8)).toFixed(1) + '" y2="' + (cy + Math.sin(a)*(r+8)).toFixed(1) + '"/>'; }
+    return s + '</g><circle cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="#F4C76A"/>';
+  }
+  function moonIc(cx, cy, r) { var id = 'mk' + (++mid); return '<mask id="' + id + '"><rect width="64" height="64" fill="#fff"/><circle cx="' + (cx + r*.55) + '" cy="' + (cy - r*.45) + '" r="' + (r*.82) + '" fill="#000"/></mask><circle cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="#CBD5E1" mask="url(#' + id + ')"/>'; }
+  function lines(col, pts) { var s = '<g stroke="' + col + '" stroke-width="2.8" stroke-linecap="round">'; pts.forEach(function (p) { s += '<line x1="' + p[0] + '" y1="' + p[1] + '" x2="' + p[2] + '" y2="' + p[3] + '"/>'; }); return s + '</g>'; }
+  function icon(code, day) {
+    var b;
+    if (code === 0) b = day ? sunIc(32, 32, 12) : moonIc(32, 32, 15);
+    else if (code <= 2) b = (day ? sunIc(22, 22, 8) : moonIc(22, 21, 10)) + CLOUD;
+    else if (code === 3) b = '<g transform="translate(6,-6) scale(.8)">' + CLOUD_D + '</g>' + CLOUD;
+    else if (code === 45 || code === 48) b = CLOUD + lines('#7C828E', [[12, 53, 52, 53], [20, 59, 44, 59]]);
+    else if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) b = CLOUD + lines('#74B9FF', [[24, 51, 20, 59], [34, 51, 30, 59], [44, 51, 40, 59]]);
+    else if ((code >= 71 && code <= 77) || code === 85 || code === 86) b = CLOUD + '<g fill="#F3F2EE"><circle cx="22" cy="54" r="2.5"/><circle cx="32" cy="58" r="2.5"/><circle cx="42" cy="54" r="2.5"/></g>';
+    else if (code >= 95) b = CLOUD + '<polygon points="35,43 26,55 32,55 28,64 41,50 35,50 39,43" fill="#EAB354"/>';
+    else b = CLOUD;
+    return '<svg viewBox="0 0 64 64" aria-hidden="true">' + b + '</svg>';
+  }
+  function condText(c) {
+    if (c === 0) return 'Clear'; if (c === 1) return 'Mostly clear'; if (c === 2) return 'Partly cloudy'; if (c === 3) return 'Overcast';
+    if (c === 45 || c === 48) return 'Fog'; if (c >= 51 && c <= 57) return 'Drizzle'; if (c >= 61 && c <= 67) return 'Rain';
+    if (c >= 71 && c <= 77) return 'Snow'; if (c >= 80 && c <= 82) return 'Showers'; if (c === 85 || c === 86) return 'Snow showers';
+    if (c >= 95) return 'Thunderstorm'; return '';
+  }
+
+  /* ---- UI Sync ---- */
+  function syncCycleUI() {
+    $('clkDurVal').textContent = fmtSec(state.clockDur);
+    $('wxDurVal').textContent = fmtSec(state.wxDur);
+    $('mCycle').classList.toggle('active', state.autoCycle);
+    $('mCycle').querySelector('span').textContent = 'Auto-cycle · ' + (state.autoCycle ? 'On' : 'Paused');
+    $('mSwitch').querySelector('span').textContent = state.scene === 'clock' ? 'Show weather' : 'Show clock';
+
+    document.body.classList.toggle('hide-sec', !state.showSec);
+    $('mSec').classList.toggle('active', state.showSec);
+    $('mSec').querySelector('span').textContent = 'Seconds · ' + (state.showSec ? 'On' : 'Off');
+
+    $('mNightLock').classList.toggle('active', state.nightLock);
+    $('mNightLock').querySelector('span').textContent = 'Night · ' + (state.nightLock ? 'Clock only' : 'Cycle');
+
+    $('mBright').classList.toggle('active', state.sensorDim);
+    $('mBright').querySelector('span').textContent = 'Sensor dim · ' + (state.sensorDim ? 'Auto' : 'Full');
+  }
+
+  function updateThread(snapZero) {
+    var fill = $('cycleFill');
+    var nightPaused = state.isNight && state.nightLock && state.scene === 'clock';
+    if (!state.autoCycle || nightPaused) {
+      fill.style.transition = 'none';
+      fill.style.width = '0%';
+      void fill.offsetWidth;
+      fill.style.transition = '';
+      return;
+    }
+    if (snapZero) {
+      fill.style.transition = 'none';
+      fill.style.width = '0%';
+      void fill.offsetWidth;
+      fill.style.transition = '';
+      return;
+    }
+    var limit = state.scene === 'clock' ? state.clockDur : state.wxDur;
+    var pct = Math.max(0, Math.min(100, (state.elapsed / limit) * 100));
+    fill.style.width = pct.toFixed(1) + '%';
+  }
+
+  function setScene(next) {
+    state.scene = next;
+    state.elapsed = 0;
+    document.body.classList.toggle('view-clock', next === 'clock');
+    document.body.classList.toggle('view-wx', next === 'wx');
+    syncCycleUI();
+    updateThread(true);
+  }
+
+  function updateClockSub(d) {
+    var dateStr = esc(DAYS[d.getDay()] + ', ' + d.getDate() + ' ' + MONTHS[d.getMonth()]);
+    var rest = [];
+    if (state.city) rest.push(esc(state.city));
+    if (state.wx && state.wx.current) {
+      rest.push('<strong>' + Math.round(state.wx.current.temperature_2m) + '° ' + esc(condText(state.wx.current.weather_code)) + '</strong>');
+    }
+    if (!rest.length) {
+      $('clockSub').innerHTML = dateStr;
+      return;
+    }
+    $('clockSub').innerHTML = dateStr + '<span class="sub-sep sub-sep-break">·</span><span class="sub-break"></span>' + rest.join('<span class="sub-sep">·</span>');
+  }
+
+  function updateSunText() {
+    var w = state.wx; if (!w || !w.daily || !w.daily.sunrise) return;
+    var now = new Date(), sr = new Date(w.daily.sunrise[0]), ss = new Date(w.daily.sunset[0]);
+    if (isNaN(sr.getTime()) || isNaN(ss.getTime())) return;
+    var sr2 = w.daily.sunrise[1] ? new Date(w.daily.sunrise[1]) : null;
+    var t = (now - sr) / (ss - sr), up = t >= 0 && t <= 1;
+    var midTxt = t < 0 ? 'Sunrise in ' + dur(sr - now) : up ? 'Sunset in ' + dur(ss - now) : (sr2 && !isNaN(sr2.getTime()) ? 'Sunrise in ' + dur(sr2 - now) : 'After sunset');
+    $('sunTxt').innerHTML = '↑ ' + hm(sr) + ' · <strong>' + midTxt + '</strong> · ↓ ' + hm(ss);
+  }
+
+  var lastHmKey = '';
+  function tick() {
+    var d = new Date(), h = d.getHours(), m = d.getMinutes(), s = d.getSeconds();
+    var hmKey = h + ':' + m;
+    if (hmKey !== lastHmKey) {
+      lastHmKey = hmKey;
+      $('clock').innerHTML = pad(h) + '<span class="c">:</span>' + pad(m);
+      $('wxClockMini').textContent = pad(h) + ':' + pad(m);
+      updateClockSub(d);
+      $('wxCity').textContent = state.city || 'Local';
+      updateSunText();
+    }
+    if (state.showSec) $('sec').textContent = pad(s);
+
+    applyLight(false);
+
+    var canAdvance = state.autoCycle &&
+      !state.saverOn &&
+      !document.body.classList.contains('m-menu') &&
+      !document.body.classList.contains('m-home') &&
+      !(state.isNight && state.nightLock && state.scene === 'clock');
+
+    if (canAdvance) {
+      state.elapsed++;
+      var limit = state.scene === 'clock' ? state.clockDur : state.wxDur;
+      if (state.elapsed >= limit) {
+        setScene(state.scene === 'clock' ? 'wx' : 'clock');
+      } else {
+        updateThread(false);
+      }
+    }
+
+    if (!state.saverOn && state.frameUrl && (Date.now() - state.lastTouch) > state.idle * 1000) showSaver();
+  }
+
+  function renderWx(w) {
+    if (!w || !w.current) {
+      document.querySelector('#cond .t').textContent = 'Waiting for weather';
+      return;
+    }
+    state.wx = w;
+    var cu = w.current, day = !!cu.is_day;
+    $('wxHero').querySelector('.ic').innerHTML = icon(cu.weather_code, day);
+    $('temp').textContent = Math.round(cu.temperature_2m) + '°';
+    document.querySelector('#cond .t').textContent = condText(cu.weather_code);
+    if (w.daily && w.daily.temperature_2m_max) $('s1').textContent = 'H ' + Math.round(w.daily.temperature_2m_max[0]) + '° · L ' + Math.round(w.daily.temperature_2m_min[0]) + '°';
+    var bits = [];
+    if (cu.apparent_temperature !== undefined) bits.push('Feels ' + Math.round(cu.apparent_temperature) + '°');
+    if (cu.wind_speed_10m !== undefined) bits.push(Math.round(cu.wind_speed_10m) + ' km/h');
+    $('s2').textContent = bits.join(' · ');
+
+    var H = w.hourly || {}, times = H.time || [], idx = -1, pref = (cu.time || '').slice(0, 13);
+    for (var i = 0; i < times.length; i++) if (times[i].slice(0, 13) === pref) { idx = i; break; }
+    if (idx < 0 && times.length > 0) idx = 0;
+
+    var out = '', bestP = 0, bestAt = null, snowy = false;
+    if (idx >= 0) {
+      for (var k = 0; k < 6; k++) {
+        var j = idx + k * 2; if (j >= times.length) break;
+        var code = k === 0 ? cu.weather_code : H.weather_code[j], tp = k === 0 ? cu.temperature_2m : H.temperature_2m[j], dj = k === 0 ? day : !!H.is_day[j];
+        var pp = H.precipitation_probability ? (H.precipitation_probability[j] || 0) : 0;
+        out += '<div class="h"><div class="tm' + (k === 0 ? ' now' : '') + '">' + (k === 0 ? 'Now' : times[j].slice(11, 16)) + '</div>' + icon(code, dj) +
+               '<div class="tp">' + Math.round(tp) + '°</div><div class="bar"><i style="width:' + Math.max(0, Math.min(100, pp)) + '%"></i></div></div>';
+      }
+      for (var m = idx; m < Math.min(times.length, idx + 11); m++) {
+        var p = H.precipitation_probability ? (H.precipitation_probability[m] || 0) : 0;
+        if (p > bestP) { bestP = p; bestAt = m; var hc = H.weather_code[m]; snowy = (hc >= 71 && hc <= 86 && !(hc >= 80 && hc <= 82)); }
+      }
+    }
+    $('hours').innerHTML = out;
+
+    var note = $('note');
+    if (bestP >= 40 && bestAt !== null) {
+      note.className = 'rain';
+      note.innerHTML = icon(snowy ? 71 : 61, true) + '<span>' + (snowy ? 'Snow' : 'Rain') + (bestAt === idx ? ' likely now' : ' around ' + times[bestAt].slice(11, 16)) + ' · ' + bestP + '%</span>';
+    } else if (w.daily && w.daily.temperature_2m_max && w.daily.temperature_2m_max.length > 1) {
+      note.className = '';
+      var tc = w.daily.weather_code ? w.daily.weather_code[1] : 3;
+      note.innerHTML = icon(tc, true) + '<span>Tomorrow · ' + condText(tc) + ' · ' + Math.round(w.daily.temperature_2m_max[1]) + '° / ' + Math.round(w.daily.temperature_2m_min[1]) + '°</span>';
+    }
+    updateClockSub(new Date());
+    updateSunText();
+  }
+
+  function render(s) {
+    state.frameUrl = s.frame_url || '';
+    if ($('mSlideSub')) $('mSlideSub').textContent = s.frame_album ? (s.frame_album.count + ' photos') : 'Empty album';
+    state.idle = s.idle_seconds || 120; state.down = s.down || []; state.city = s.city || '';
+    if (s.sensor && typeof s.sensor.lux === 'number') {
+      var ageMs = s.sensor.ts ? (Date.now() - s.sensor.ts * 1000) : 0;
+      if (ageMs < 120000) {
+        var first = state.serverLux === null && state.deviceLux === null;
+        state.serverLux = Math.max(0, s.sensor.lux);
+        state.serverLuxTs = Date.now();
+        applyLight(first);
+      } else {
+        state.serverLux = null;
+      }
+    } else {
+      state.serverLux = null;
+    }
+    renderWx(s.weather);
+    lastHmKey = '';
+    updateClockSub(new Date());
+    $('wxCity').textContent = state.city || 'Local';
+    var dot = $('dot'), list = $('downlist');
+    if (!state.down.length) { dot.style.display = 'none'; list.style.display = 'none'; }
+    else { dot.style.display = 'inline-flex'; $('dotCount').textContent = state.down.length + ' down'; list.innerHTML = '<div class="dl-title">Offline services</div>' + state.down.map(function (n) { return '<div>● ' + esc(n) + '</div>'; }).join(''); }
+    $('err').classList.remove('on');
+    applyLight(false);
+  }
+
+  function load() { fetch('/api/panel/summary', { cache: 'no-store' }).then(function (r) { if (!r.ok) throw 0; return r.json(); }).then(render).catch(function () { $('err').textContent = 'Offline · tap to retry'; $('err').classList.add('on'); }); }
+  function nudge() { $('app').style.transform = 'translate(' + Math.round((Math.random() - 0.5) * 6) + 'px,' + Math.round((Math.random() - 0.5) * 4) + 'px)'; }
+
+  /* ---- Scene Tap (Switch) + Long-Press (Open Controls) ---- */
+  var suppressClickUntil = 0;
+  function attachSceneGestures(el, targetScene) {
+    var holdTimer = null, startX = 0, startY = 0, held = false, moved = false;
+
+    function clearHold() {
+      if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+    }
+    function onStart(x, y) {
+      clearHold();
+      held = false; moved = false; startX = x; startY = y;
+      holdTimer = setTimeout(function () {
+        holdTimer = null;
+        if (!moved) {
+          held = true;
+          suppressClickUntil = Date.now() + 450;
+          openSheet('menu');
+        }
+      }, 480);
+    }
+    function onMove(x, y) {
+      if (Math.abs(x - startX) > 12 || Math.abs(y - startY) > 12) {
+        moved = true;
+        clearHold();
+      }
+    }
+
+    el.addEventListener('pointerdown', function (e) {
+      if (e.button && e.button !== 0) return;
+      onStart(e.clientX, e.clientY);
+    });
+    el.addEventListener('pointermove', function (e) { onMove(e.clientX, e.clientY); });
+    el.addEventListener('pointerup', clearHold);
+    el.addEventListener('pointercancel', clearHold);
+
+    el.addEventListener('click', function () {
+      if (held || Date.now() < suppressClickUntil) return;
+      setScene(targetScene);
+    });
+  }
+  attachSceneGestures($('sceneClock'), 'wx');
+  attachSceneGestures($('sceneWx'), 'clock');
+
+  var hintTimer = null;
+  function frameSrc() { return state.frameUrl ? state.frameUrl + '&layout=' + (innerWidth > innerHeight ? 'landscape' : 'portrait') : ''; }
+  function showSaver() { var s = frameSrc(); if (!s) return false; var f = $('frame'); if (f.getAttribute('src') !== s) f.setAttribute('src', s); $('saver').classList.add('on'); state.saverOn = true; closeSheets(); var h = $('saverHint'); h.classList.add('show'); clearTimeout(hintTimer); hintTimer = setTimeout(function () { h.classList.remove('show'); }, 2600); return true; }
+  function hideSaver() { $('saver').classList.remove('on'); state.saverOn = false; state.lastTouch = Date.now(); }
+  function touched() { state.lastTouch = Date.now(); }
+  ['touchstart', 'mousedown', 'keydown'].forEach(function (ev) { document.addEventListener(ev, touched, { passive: true }); });
+  $('saverTouch').addEventListener('click', hideSaver);
+  $('saverTouch').addEventListener('touchstart', function (e) { e.preventDefault(); hideSaver(); }, { passive: false });
+  $('dot').addEventListener('click', function (e) { e.stopPropagation(); var l = $('downlist'); l.style.display = l.style.display === 'block' ? 'none' : 'block'; });
+  $('err').addEventListener('click', load);
+  window.polarisPanel = { showSaver: showSaver, hideSaver: hideSaver, touched: touched };
+
+  var pageSig = null;
+  function sig(t) { var x = 0; for (var i = 0; i < t.length; i++) x = (x * 31 + t.charCodeAt(i)) | 0; return t.length + ':' + x; }
+  function checkUpdate() { fetch('/panel', { cache: 'no-store' }).then(function (r) { return r.ok ? r.text() : null; }).then(function (t) { if (!t) return; var s = sig(t); if (pageSig === null) pageSig = s; else if (s !== pageSig) location.reload(); }).catch(function () {}); }
+  checkUpdate(); setInterval(checkUpdate, 300000);
+
+  var menuTimer = null, toastTimer = null;
+  function openSheet(n) { $('downlist').style.display = 'none'; document.body.classList.remove('m-menu', 'm-home'); document.body.classList.add('m-' + n); armClose(); markRot(); applyLight(false); }
+  function closeSheets() { clearTimeout(menuTimer); document.body.classList.remove('m-menu', 'm-home'); }
+  function armClose() { clearTimeout(menuTimer); menuTimer = setTimeout(closeSheets, 12000); }
+  function toast(t) { var x = $('toast'); x.textContent = t; x.classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(function () { x.classList.remove('on'); }, 3500); }
+
+  $('handleBtn').addEventListener('click', function () { openSheet('menu'); });
+  $('scrim').addEventListener('click', closeSheets);
+  Array.prototype.forEach.call(document.querySelectorAll('.close-sheet'), function (b) { b.addEventListener('click', closeSheets); });
+  document.addEventListener('click', function (e) { var l = $('downlist'); if (l.style.display === 'block' && !l.contains(e.target) && e.target !== $('dot')) l.style.display = 'none'; });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { closeSheets(); $('downlist').style.display = 'none'; if (state.saverOn) hideSaver(); } });
+
+  var ty = null, sy = null;
+  document.addEventListener('touchstart', function (e) { var y = e.touches[0].clientY; ty = (!document.body.classList.contains('m-menu') && !document.body.classList.contains('m-home') && y < innerHeight * 0.14) ? y : null; }, { passive: true });
+  document.addEventListener('touchmove', function (e) { if (ty !== null && e.touches[0].clientY - ty > Math.max(24, innerHeight * 0.06)) { ty = null; suppressClickUntil = Date.now() + 450; openSheet('menu'); } }, { passive: true });
+  ['menu', 'home'].forEach(function (id) {
+    var el = $(id);
+    el.addEventListener('click', function (e) { e.stopPropagation(); armClose(); });
+    el.addEventListener('touchstart', function (e) { sy = e.touches[0].clientY; armClose(); }, { passive: true });
+    el.addEventListener('touchmove', function (e) { if (sy !== null && sy - e.touches[0].clientY > 42) { sy = null; closeSheets(); } }, { passive: true });
+  });
+
+  $('mSwitch').addEventListener('click', function () {
+    setScene(state.scene === 'clock' ? 'wx' : 'clock');
+    closeSheets();
+  });
+  $('mCycle').addEventListener('click', function () {
+    state.autoCycle = !state.autoCycle;
+    state.elapsed = 0;
+    try { localStorage.setItem('panel_cycle_on', state.autoCycle ? '1' : '0'); } catch (e) {}
+    syncCycleUI();
+    updateThread(true);
+    armClose();
+  });
+  $('mSec').addEventListener('click', function () {
+    state.showSec = !state.showSec;
+    try { localStorage.setItem('panel_show_sec', state.showSec ? '1' : '0'); } catch (e) {}
+    syncCycleUI();
+    armClose();
+  });
+  $('mNightLock').addEventListener('click', function () {
+    state.nightLock = !state.nightLock;
+    state.elapsed = 0;
+    try { localStorage.setItem('panel_night_lock', state.nightLock ? '1' : '0'); } catch (e) {}
+    syncCycleUI();
+    updateThread(true);
+    armClose();
+  });
+  $('mBright').addEventListener('click', function () {
+    state.sensorDim = !state.sensorDim;
+    try { localStorage.setItem('panel_sensor_dim', state.sensorDim ? '1' : '0'); } catch (e) {}
+    syncCycleUI();
+    applyLight(true);
+    armClose();
+  });
+
+  /* ---- Adaptive Duration Steppers + Hold-to-Repeat ---- */
+  function adaptiveStep(cur, dir) {
+    if (dir > 0) return cur < 30 ? 5 : (cur < 120 ? 15 : 30);
+    return cur <= 30 ? -5 : (cur <= 120 ? -15 : -30);
+  }
+  function stepDur(kind, dir) {
+    if (kind === 'clock') {
+      state.clockDur = Math.max(5, Math.min(300, state.clockDur + adaptiveStep(state.clockDur, dir)));
+      try { localStorage.setItem('panel_clock_dur', String(state.clockDur)); } catch (e) {}
+    } else {
+      state.wxDur = Math.max(5, Math.min(180, state.wxDur + adaptiveStep(state.wxDur, dir)));
+      try { localStorage.setItem('panel_wx_dur', String(state.wxDur)); } catch (e) {}
+    }
+    syncCycleUI();
+    updateThread(false);
+    armClose();
+  }
+  function bindRepeater(btn, kind, dir) {
+    var tDelay = null, tInt = null, didRepeat = false;
+    function stop() {
+      clearTimeout(tDelay); clearInterval(tInt); tDelay = null; tInt = null;
+    }
+    btn.addEventListener('pointerdown', function (e) {
+      if (e.button && e.button !== 0) return;
+      didRepeat = false;
+      tDelay = setTimeout(function () {
+        didRepeat = true;
+        stepDur(kind, dir);
+        tInt = setInterval(function () { stepDur(kind, dir); }, 130);
+      }, 360);
+    });
+    btn.addEventListener('pointerup', stop);
+    btn.addEventListener('pointercancel', stop);
+    btn.addEventListener('pointerleave', stop);
+    btn.addEventListener('click', function () {
+      if (!didRepeat) stepDur(kind, dir);
+      didRepeat = false;
+    });
+  }
+  bindRepeater($('clkMinus'), 'clock', -1);
+  bindRepeater($('clkPlus'), 'clock', 1);
+  bindRepeater($('wxMinus'), 'wx', -1);
+  bindRepeater($('wxPlus'), 'wx', 1);
+
+  $('mSlide').addEventListener('click', function () { closeSheets(); if (!showSaver()) toast('Add photos to "Frame" in Immich'); });
+  $('mHome').addEventListener('click', function () { openSheet('home'); });
+  $('homeBack').addEventListener('click', function () { openSheet('menu'); });
+  $('mReload').addEventListener('click', function () { location.reload(); });
+
+  function curRot() { try { var v = localStorage.getItem('rot'); if (v !== null && ROT_LABELS[v]) return v; } catch (e) {} return innerWidth > innerHeight ? '1' : '0'; }
+  function markRot() { var r = curRot(); Array.prototype.forEach.call(document.querySelectorAll('.rb'), function (b) { b.classList.toggle('on', b.getAttribute('data-r') === r); }); if ($('rotSub')) $('rotSub').textContent = 'Port: ' + ROT_LABELS[r]; }
+  Array.prototype.forEach.call(document.querySelectorAll('.rb'), function (b) {
+    b.addEventListener('click', function () {
+      if (state.rotating) return; var r = b.getAttribute('data-r'), prev = curRot(); state.rotating = true; armClose();
+      fetch('/api/panel/rotate?to=' + r, { method: 'POST' }).then(function (x) {
+        if (!x.ok) throw 0; try { localStorage.setItem('rot', r); } catch (e) {} markRot(); closeSheets();
+      }).catch(function () { try { localStorage.setItem('rot', prev); } catch (e) {} markRot(); toast('Rotate unavailable · turn on Wireless debugging'); })
+      .finally(function () { state.rotating = false; });
+    });
+  });
+
+  window.addEventListener('resize', function () { markRot(); if (state.saverOn) { var f = $('frame'), s = frameSrc(); if (f.getAttribute('src') !== s) f.setAttribute('src', s); } });
+  initAmbientSensor();
+  syncCycleUI();
+  tick(); load();
+  setInterval(tick, 1000); setInterval(load, 60000); setInterval(nudge, 900000);
+  setTimeout(function () { location.reload(); }, 6 * 3600 * 1000);
+})();
+</script>
+</body>
+</html>

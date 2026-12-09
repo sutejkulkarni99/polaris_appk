@@ -1,0 +1,264 @@
+package com.quietpanel.app.data
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class PanelSummary(
+    val city: String = "Local",
+    val idleSeconds: Int = 120,
+    val frameUrl: String = "",
+    val frameAlbumCount: Int? = null,
+    val downServices: List<String> = emptyList(),
+    val hubLux: Double? = null,
+    val hubLuxTs: Long = 0L,
+    val weather: WeatherData? = null,
+    val smartDevices: List<SmartDevice> = emptyList(),
+    val fetchedAtMs: Long = System.currentTimeMillis(),
+    val source: DataSource = DataSource.NONE
+)
+
+enum class DataSource { NONE, POLARIS, OPEN_METEO, CACHE }
+
+data class WeatherData(
+    val tempC: Double,
+    val apparentTempC: Double?,
+    val windKmh: Double?,
+    val weatherCode: Int,
+    val isDay: Boolean,
+    val currentTimeIso: String,
+    val highTodayC: Double?,
+    val lowTodayC: Double?,
+    val tomorrowCode: Int?,
+    val tomorrowHighC: Double?,
+    val tomorrowLowC: Double?,
+    val sunriseTodayIso: String?,
+    val sunsetTodayIso: String?,
+    val sunriseTomorrowIso: String?,
+    val hourlySlots: List<HourlySlot>,
+    val nextPrecipChance: Int,
+    val nextPrecipTimeLabel: String?,
+    val nextPrecipIsSnow: Boolean,
+    val nextPrecipIsNow: Boolean
+)
+
+data class HourlySlot(
+    val timeLabel: String,
+    val weatherCode: Int,
+    val tempC: Double,
+    val isDay: Boolean,
+    val precipProb: Int,
+    val isNow: Boolean
+)
+
+data class SmartDevice(
+    val id: String,
+    val name: String,
+    val subtitle: String,
+    val isOn: Boolean,
+    val interactive: Boolean
+)
+
+object PanelJsonParser {
+
+    fun parsePolarisSummary(jsonStr: String, fetchedAtMs: Long = System.currentTimeMillis()): PanelSummary {
+        val root = JSONObject(jsonStr)
+        val city = root.optString("city", "").ifBlank { "Local" }
+        val idleSeconds = root.optInt("idle_seconds", 120).coerceAtLeast(15)
+        val frameUrl = root.optString("frame_url", "")
+        val frameAlbum = root.optJSONObject("frame_album")
+        val frameCount = if (frameAlbum != null && frameAlbum.has("count")) frameAlbum.optInt("count") else null
+
+        val downList = mutableListOf<String>()
+        val downArr = root.optJSONArray("down")
+        if (downArr != null) {
+            for (i in 0 until downArr.length()) {
+                val item = downArr.optString(i, "")
+                if (item.isNotBlank()) downList.add(item)
+            }
+        }
+
+        val sensor = root.optJSONObject("sensor")
+        val hubLux = if (sensor != null && sensor.has("lux") && !sensor.isNull("lux")) {
+            sensor.optDouble("lux")
+        } else null
+        val hubLuxTs = sensor?.optLong("ts", 0L) ?: 0L
+
+        val wxObj = root.optJSONObject("weather")
+        val weather = if (wxObj != null) parseWeatherObject(wxObj) else null
+
+        // Optional smart-home devices array if exposed by Polaris
+        val devices = parseSmartDevices(root.optJSONArray("home_devices") ?: root.optJSONArray("devices"))
+
+        return PanelSummary(
+            city = city,
+            idleSeconds = idleSeconds,
+            frameUrl = frameUrl,
+            frameAlbumCount = frameCount,
+            downServices = downList,
+            hubLux = hubLux,
+            hubLuxTs = hubLuxTs,
+            weather = weather,
+            smartDevices = devices,
+            fetchedAtMs = fetchedAtMs,
+            source = DataSource.POLARIS
+        )
+    }
+
+    fun parseOpenMeteoWeather(jsonStr: String, cityName: String): PanelSummary {
+        val wxObj = JSONObject(jsonStr)
+        return PanelSummary(
+            city = cityName.ifBlank { "Local" },
+            weather = parseWeatherObject(wxObj),
+            fetchedAtMs = System.currentTimeMillis(),
+            source = DataSource.OPEN_METEO
+        )
+    }
+
+    private fun parseSmartDevices(arr: JSONArray?): List<SmartDevice> {
+        if (arr == null || arr.length() == 0) {
+            return listOf(
+                SmartDevice("lamp1", "Lamp 1", "Tapo L530 · Standby", isOn = false, interactive = false),
+                SmartDevice("lamp2", "Lamp 2", "Tapo L530 · Standby", isOn = false, interactive = false)
+            )
+        }
+        val out = mutableListOf<SmartDevice>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            out.add(
+                SmartDevice(
+                    id = o.optString("id", "dev_$i"),
+                    name = o.optString("name", "Device ${i + 1}"),
+                    subtitle = o.optString("subtitle", if (o.optBoolean("on", false)) "On" else "Off"),
+                    isOn = o.optBoolean("on", false),
+                    interactive = o.optBoolean("interactive", true)
+                )
+            )
+        }
+        return out
+    }
+
+    fun parseWeatherObject(w: JSONObject): WeatherData? {
+        val cu = w.optJSONObject("current") ?: return null
+        val curTemp = cu.optDouble("temperature_2m", Double.NaN)
+        if (curTemp.isNaN()) return null
+
+        val apparent = if (cu.has("apparent_temperature") && !cu.isNull("apparent_temperature")) {
+            cu.optDouble("apparent_temperature")
+        } else null
+        val wind = if (cu.has("wind_speed_10m") && !cu.isNull("wind_speed_10m")) {
+            cu.optDouble("wind_speed_10m")
+        } else null
+        val curCode = cu.optInt("weather_code", 0)
+        val curDay = cu.optInt("is_day", 1) != 0
+        val curTime = cu.optString("time", "")
+
+        val daily = w.optJSONObject("daily")
+        val maxArr = daily?.optJSONArray("temperature_2m_max")
+        val minArr = daily?.optJSONArray("temperature_2m_min")
+        val dCodeArr = daily?.optJSONArray("weather_code")
+        val sunriseArr = daily?.optJSONArray("sunrise")
+        val sunsetArr = daily?.optJSONArray("sunset")
+
+        val highToday = if (maxArr != null && maxArr.length() > 0) maxArr.optDouble(0) else null
+        val lowToday = if (minArr != null && minArr.length() > 0) minArr.optDouble(0) else null
+        val tmrwCode = if (dCodeArr != null && dCodeArr.length() > 1) dCodeArr.optInt(1) else null
+        val tmrwHigh = if (maxArr != null && maxArr.length() > 1) maxArr.optDouble(1) else null
+        val tmrwLow = if (minArr != null && minArr.length() > 1) minArr.optDouble(1) else null
+
+        val srToday = if (sunriseArr != null && sunriseArr.length() > 0) sunriseArr.optString(0) else null
+        val ssToday = if (sunsetArr != null && sunsetArr.length() > 0) sunsetArr.optString(0) else null
+        val srTmrw = if (sunriseArr != null && sunriseArr.length() > 1) sunriseArr.optString(1) else null
+
+        val hourly = w.optJSONObject("hourly")
+        val times = hourly?.optJSONArray("time")
+        val hTemps = hourly?.optJSONArray("temperature_2m")
+        val hCodes = hourly?.optJSONArray("weather_code")
+        val hDays = hourly?.optJSONArray("is_day")
+        val hPrecips = hourly?.optJSONArray("precipitation_probability")
+
+        var idx = -1
+        val prefix = if (curTime.length >= 13) curTime.substring(0, 13) else ""
+        if (times != null) {
+            for (i in 0 until times.length()) {
+                val t = times.optString(i, "")
+                if (prefix.isNotEmpty() && t.startsWith(prefix)) {
+                    idx = i
+                    break
+                }
+            }
+            if (idx < 0 && times.length() > 0) idx = 0
+        }
+
+        val slots = mutableListOf<HourlySlot>()
+        var bestPrecip = 0
+        var bestPrecipIdx = -1
+        var bestPrecipSnow = false
+
+        if (idx >= 0 && times != null && hTemps != null && hCodes != null) {
+            for (k in 0 until 6) {
+                val j = idx + k * 2
+                if (j >= times.length()) break
+                val rawTime = times.optString(j, "")
+                val label = if (k == 0) "Now" else if (rawTime.length >= 16) rawTime.substring(11, 16) else rawTime
+                val slotCode = if (k == 0) curCode else hCodes.optInt(j, 0)
+                val slotTemp = if (k == 0) curTemp else hTemps.optDouble(j, curTemp)
+                val slotDay = if (k == 0) curDay else (hDays?.optInt(j, 1) ?: 1) != 0
+                val slotPrecip = hPrecips?.optInt(j, 0) ?: 0
+                slots.add(HourlySlot(label, slotCode, slotTemp, slotDay, slotPrecip.coerceIn(0, 100), k == 0))
+            }
+
+            val limit = minOf(times.length(), idx + 11)
+            for (m in idx until limit) {
+                val p = hPrecips?.optInt(m, 0) ?: 0
+                if (p > bestPrecip) {
+                    bestPrecip = p
+                    bestPrecipIdx = m
+                    val hc = hCodes.optInt(m, 0)
+                    bestPrecipSnow = hc in 71..77 || hc == 85 || hc == 86
+                }
+            }
+        }
+
+        val precipTimeLabel = if (bestPrecipIdx >= 0 && times != null) {
+            val raw = times.optString(bestPrecipIdx, "")
+            if (raw.length >= 16) raw.substring(11, 16) else raw
+        } else null
+
+        return WeatherData(
+            tempC = curTemp,
+            apparentTempC = apparent,
+            windKmh = wind,
+            weatherCode = curCode,
+            isDay = curDay,
+            currentTimeIso = curTime,
+            highTodayC = highToday,
+            lowTodayC = lowToday,
+            tomorrowCode = tmrwCode,
+            tomorrowHighC = tmrwHigh,
+            tomorrowLowC = tmrwLow,
+            sunriseTodayIso = srToday,
+            sunsetTodayIso = ssToday,
+            sunriseTomorrowIso = srTmrw,
+            hourlySlots = slots,
+            nextPrecipChance = bestPrecip,
+            nextPrecipTimeLabel = precipTimeLabel,
+            nextPrecipIsSnow = bestPrecipSnow,
+            nextPrecipIsNow = bestPrecipIdx == idx
+        )
+    }
+
+    fun conditionLabel(code: Int): String = when {
+        code == 0 -> "Clear"
+        code == 1 -> "Mostly clear"
+        code == 2 -> "Partly cloudy"
+        code == 3 -> "Overcast"
+        code == 45 || code == 48 -> "Fog"
+        code in 51..57 -> "Drizzle"
+        code in 61..67 -> "Rain"
+        code in 71..77 -> "Snow"
+        code in 80..82 -> "Showers"
+        code == 85 || code == 86 -> "Snow showers"
+        code >= 95 -> "Thunderstorm"
+        else -> ""
+    }
+}

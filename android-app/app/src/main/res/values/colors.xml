@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_day">#020305</color>
+    <color name="bg_night">#000000</color>
+    <color name="fg_primary">#F3F2EE</color>
+    <color name="fg_soft">#C2C5CC</color>
+    <color name="fg_muted">#7C828E</color>
+    <color name="lume">#DCD0AE</color>
+    <color name="accent">#EAB354</color>
+    <color name="sky">#74B9FF</color>
+    <color name="danger">#F87171</color>
+    <color name="danger_text">#FCA5A5</color>
+    <color name="emerald">#4ADE80</color>
+    <color name="line">#17FFFFFF</color>
+    <color name="line_lume">#1ADCD0AE</color>
+    <color name="sheet_bg">#F70B0D12</color>
+    <color name="tile_bg">#08FFFFFF</color>
+    <color name="bar_track">#14FFFFFF</color>
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "Polaris Panel Editions",
+  "description": "Quiet Alternating Panel: 30-second minimal clock alternating smoothly with a 10-second weather view for OnePlus 6T.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

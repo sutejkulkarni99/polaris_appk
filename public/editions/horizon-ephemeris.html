@@ -1,0 +1,623 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Horizon Ephemeris</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Outfit:wght@300;400;500;600&family=Plus+Jakarta+Sans:wght@400;500&display=swap">
+<style>
+  :root {
+    --bg: #030407;
+    --fg: #F4F2EC;
+    --fg-soft: #C6C3BA;
+    --mt: #8B909A;
+    --amber: #EAB354;
+    --amber-soft: rgba(234, 179, 84, 0.18);
+    --rain: #74B9FF;
+    --rd: #F87171;
+    --line: rgba(255, 255, 255, 0.085);
+    --lume: #DDD0AA;
+    --sheet: rgba(11, 13, 18, 0.97);
+    --sky-tint: rgba(234, 179, 84, 0.08);
+    --ease: cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; user-select: none; }
+  html, body {
+    height: 100%; width: 100%; max-width: 100vw; background: var(--bg); color: var(--fg);
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif; overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+    transition: background 1.4s ease;
+  }
+  button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+  button:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+
+  #sky {
+    position: fixed; inset: 0; pointer-events: none;
+    background:
+      radial-gradient(85vw 72vh at 76% 12%, var(--sky-tint), transparent 68%),
+      radial-gradient(60vw 60vh at 14% 88%, rgba(116, 185, 255, 0.045), transparent 72%);
+    transition: opacity 2s ease;
+  }
+
+  #app {
+    position: fixed; inset: 0;
+    display: flex; flex-direction: column; justify-content: space-between;
+    padding: clamp(14px, 4.2vh, 24px) clamp(18px, 3.6vw, 34px) clamp(12px, 3.4vh, 20px);
+    gap: clamp(6px, 1.8vh, 14px);
+    transition: transform 60s linear;
+  }
+
+  /* ---- Top Horizon Meta ---- */
+  #topRow {
+    display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+    font-size: clamp(12px, 3vh, 14px); color: var(--mt);
+    padding-bottom: clamp(4px, 1.2vh, 8px);
+    border-bottom: 1px solid var(--line);
+  }
+  #locGreet { color: var(--fg-soft); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #locGreet span { color: var(--amber); }
+  #date { font-family: 'JetBrains Mono', monospace; font-size: clamp(11.5px, 2.8vh, 13.5px); white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+  /* ---- Hero: Clock & Weather on One Unified Horizon ---- */
+  #hero {
+    display: flex; align-items: center; justify-content: space-between; gap: clamp(12px, 3vw, 32px);
+    min-width: 0;
+  }
+
+  #clockZone {
+    display: flex; align-items: baseline; gap: clamp(8px, 1.4vw, 14px);
+    cursor: pointer; min-width: 0;
+  }
+  #clock {
+    font-family: 'Outfit', system-ui, sans-serif;
+    font-size: clamp(58px, 24vh, 118px);
+    font-weight: 400; line-height: 0.88; letter-spacing: -0.04em;
+    font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
+  #clock .c { color: var(--amber); font-weight: 300; transition: opacity 0.4s ease; }
+  #secWrap { display: flex; flex-direction: column; gap: 4px; align-self: flex-end; padding-bottom: clamp(6px, 2.2vh, 12px); }
+  #sec { font-family: 'JetBrains Mono', monospace; font-size: clamp(14px, 4.2vh, 22px); color: var(--amber); font-variant-numeric: tabular-nums; line-height: 1; }
+  #secTrack { width: 32px; height: 2px; background: var(--line); border-radius: 2px; overflow: hidden; }
+  #secTrack i { display: block; height: 100%; background: var(--amber); transition: width 0.25s linear; }
+
+  #wxHero {
+    display: flex; align-items: center; gap: clamp(10px, 1.8vw, 18px);
+    min-width: 0; text-align: right;
+  }
+  #wxHero .ic svg { width: clamp(38px, 11vh, 58px); height: clamp(38px, 11vh, 58px); display: block; flex: none; }
+  #temp {
+    font-family: 'Outfit', system-ui, sans-serif;
+    font-size: clamp(46px, 18vh, 88px); font-weight: 400; line-height: 0.9; letter-spacing: -0.04em;
+    font-variant-numeric: tabular-nums;
+  }
+  #wxMeta { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+  #condT { font-size: clamp(14px, 3.8vh, 19px); font-weight: 500; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #condS1, #condS2 {
+    font-family: 'JetBrains Mono', monospace; font-size: clamp(11px, 2.6vh, 13px);
+    color: var(--mt); font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
+
+  /* ---- Living 12h Temperature Spline / 5-Day Outlook ---- */
+  #forecastWrap {
+    display: flex; flex-direction: column; gap: 4px;
+    padding-top: clamp(6px, 1.5vh, 10px);
+    border-top: 1px solid var(--line);
+    cursor: pointer; min-width: 0;
+  }
+  #splineBox { position: relative; width: 100%; height: clamp(42px, 12.5vh, 54px); }
+  #splineSvg { width: 100%; height: 100%; display: block; overflow: visible; }
+  #splineNodes { position: absolute; inset: 0; pointer-events: none; }
+  .s-dot {
+    position: absolute; width: 6px; height: 6px; border-radius: 50%;
+    background: var(--bg); border: 1.8px solid var(--amber);
+    transform: translate(-50%, -50%);
+  }
+  .s-dot.now { width: 8px; height: 8px; background: var(--amber); box-shadow: 0 0 10px rgba(234, 179, 84, 0.55); }
+  .s-lbl {
+    position: absolute; transform: translate(-50%, -100%);
+    font-family: 'JetBrains Mono', monospace; font-size: clamp(11px, 2.7vh, 13.5px); font-weight: 500;
+    color: var(--fg); font-variant-numeric: tabular-nums; padding-bottom: 6px;
+  }
+
+  #hours {
+    display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px;
+  }
+  .h { display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 0; }
+  .h .pbar { width: 48%; height: 2.5px; border-radius: 2px; background: rgba(255,255,255,0.06); overflow: hidden; }
+  .h .pbar i { display: block; height: 100%; background: var(--rain); }
+  .h .row { display: flex; align-items: center; gap: 4px; }
+  .h .row svg { width: clamp(16px, 4.2vh, 22px); height: clamp(16px, 4.2vh, 22px); flex: none; }
+  .h .tm { font-family: 'JetBrains Mono', monospace; font-size: clamp(10.5px, 2.5vh, 12.5px); color: var(--mt); font-variant-numeric: tabular-nums; }
+  .h .tm.is-now { color: var(--amber); font-weight: 500; }
+
+  /* 5-Day Alternate View (on tap) */
+  #daysGrid {
+    display: none; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px;
+    padding: 4px 0;
+  }
+  #forecastWrap.show-days #splineBox, #forecastWrap.show-days #hours { display: none; }
+  #forecastWrap.show-days #daysGrid { display: grid; }
+  .dy {
+    display: flex; flex-direction: column; align-items: center; gap: 4px;
+    padding: 6px 4px; border-radius: 10px; background: rgba(255,255,255,0.025);
+  }
+  .dy .dn { font-size: clamp(11.5px, 2.8vh, 13.5px); font-weight: 500; color: var(--fg-soft); }
+  .dy svg { width: clamp(22px, 5.6vh, 30px); height: clamp(22px, 5.6vh, 30px); }
+  .dy .dr { font-family: 'JetBrains Mono', monospace; font-size: clamp(11.5px, 2.8vh, 13.5px); font-variant-numeric: tabular-nums; }
+  .dy .dr em { font-style: normal; color: var(--mt); }
+
+  /* ---- Solar Horizon Track & Bottom Brief ---- */
+  #bottomZone { display: flex; flex-direction: column; gap: clamp(4px, 1.2vh, 8px); }
+  #sun { position: relative; width: 100%; height: clamp(24px, 6.8vh, 36px); }
+  #sun svg { width: 100%; height: 100%; display: block; overflow: visible; }
+  #sunOrb {
+    position: absolute; width: 8px; height: 8px; border-radius: 50%;
+    background: #F4C76A; box-shadow: 0 0 0 4px rgba(234, 179, 84, 0.22), 0 0 14px rgba(234, 179, 84, 0.55);
+    transform: translate(-50%, -50%); pointer-events: none; display: none;
+  }
+  body.night #sunOrb { background: #C5A668; box-shadow: none; }
+  #footRow {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    font-size: clamp(11.5px, 2.8vh, 13.5px); color: var(--fg-soft);
+  }
+  #sunTxt {
+    font-family: 'JetBrains Mono', monospace; font-size: clamp(11px, 2.5vh, 12.5px);
+    color: var(--mt); font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
+  #sunTxt strong { color: var(--fg-soft); font-weight: 500; }
+  #note {
+    display: flex; align-items: center; gap: 7px; min-width: 0;
+    color: var(--fg-soft);
+  }
+  #note.rain { color: var(--rain); }
+  #note svg { width: 17px; height: 17px; flex: none; }
+  #note span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* ---- Night Lume Mode (Pure Black OLED) ---- */
+  body.night { background: #000000; }
+  body.night #sky { opacity: 0; }
+  body.night #clock, body.night #temp {
+    color: var(--lume);
+    text-shadow: 0 0 14px rgba(221, 208, 170, 0.16);
+  }
+  body.night #clock .c, body.night #sec, body.night #locGreet span, body.night .h .tm.is-now { color: #C5A668; }
+  body.night #secTrack i { background: #C5A668; }
+  body.night .s-dot { border-color: #C5A668; background: #000; }
+  body.night .s-dot.now { background: #C5A668; box-shadow: none; }
+  body.night #topRow, body.night #wxMeta, body.night #forecastWrap, body.night #bottomZone { opacity: 0.44; }
+  body.night #topRow, body.night #forecastWrap { border-color: rgba(221, 208, 170, 0.1); }
+
+  /* ---- System Affordances & Sheets ---- */
+  #handleBtn { position: fixed; top: 0; left: 50%; transform: translateX(-50%); width: 112px; height: 32px; display: flex; align-items: flex-start; justify-content: center; padding-top: 6px; z-index: 6; }
+  #handleBtn i { display: block; width: 40px; height: 3.5px; border-radius: 99px; background: rgba(255, 255, 255, 0.22); }
+  #dot { position: fixed; top: 10px; right: 14px; min-height: 36px; padding: 6px 12px; border-radius: 99px; background: rgba(248, 113, 113, 0.16); border: 1px solid rgba(248, 113, 113, 0.4); color: #FCA5A5; font-family: 'JetBrains Mono', monospace; font-size: 12px; display: none; align-items: center; gap: 6px; z-index: 6; }
+  #dot i { width: 7px; height: 7px; border-radius: 50%; background: var(--rd); }
+  #downlist { position: fixed; top: 52px; right: 14px; background: var(--sheet); border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; font-size: 13px; line-height: 1.6; display: none; max-width: 260px; z-index: 9; }
+  #downlist .dl-title { font-family: 'JetBrains Mono', monospace; font-size: 11px; color: var(--amber); margin-bottom: 4px; }
+  #err { position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%); font-family: 'JetBrains Mono', monospace; font-size: 12px; color: var(--mt); background: var(--sheet); border: 1px solid var(--line); border-radius: 99px; padding: 5px 14px; display: none; z-index: 6; }
+  #err.on { display: block; }
+  #saver { position: fixed; inset: 0; background: #000; opacity: 0; pointer-events: none; transition: opacity 0.45s ease; z-index: 10; }
+  #saver.on { opacity: 1; pointer-events: auto; }
+  #saver iframe { width: 100%; height: 100%; border: 0; }
+  #saverTouch { position: absolute; inset: 0; }
+  #saverHint { position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); padding: 7px 16px; border-radius: 99px; background: rgba(0, 0, 0, 0.72); border: 1px solid var(--line); font-size: 13px; color: var(--fg-soft); opacity: 0; transition: opacity 0.35s ease; }
+  #saverHint.show { opacity: 1; }
+  #scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.65); backdrop-filter: blur(4px); opacity: 0; pointer-events: none; transition: opacity 0.25s; z-index: 7; }
+  .sheet { position: fixed; left: 50%; top: 0; width: min(620px, 94vw); max-height: 90vh; overflow-y: auto; transform: translate(-50%, -115%); transition: transform 0.34s var(--ease); z-index: 8; background: var(--sheet); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 22px 22px; padding: 18px 20px 20px; box-shadow: 0 22px 60px rgba(0,0,0,0.8); }
+  body.m-menu #menu, body.m-home #home { transform: translate(-50%, 0); }
+  body.m-menu #scrim, body.m-home #scrim { opacity: 1; pointer-events: auto; }
+  .sh-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+  .sh-title { display: flex; align-items: center; gap: 10px; font-family: 'Outfit', sans-serif; font-size: 18px; font-weight: 500; }
+  .sh-actions { display: flex; gap: 6px; }
+  .icon-btn { min-width: 40px; min-height: 40px; padding: 0 10px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-size: 13px; color: var(--fg-soft); border: 1px solid var(--line); background: rgba(255,255,255,0.03); }
+  .icon-btn svg { width: 16px; height: 16px; }
+  .tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  .tile { min-height: 130px; border-radius: 14px; background: rgba(255,255,255,0.03); border: 1px solid var(--line); padding: 14px 10px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; text-align: center; }
+  .tile svg.ic { width: 30px; height: 30px; }
+  .tile .lbl { font-size: 13.5px; font-weight: 500; }
+  .tile small { font-family: 'JetBrains Mono', monospace; font-size: 11.5px; color: var(--mt); }
+  .rot { display: grid; grid-template-columns: 30px 30px 30px; grid-template-rows: 30px 30px 30px; align-items: center; justify-items: center; gap: 2px; }
+  .rot .ph { width: 20px; height: 30px; border: 1.8px solid var(--fg-soft); border-radius: 4px; position: relative; }
+  .rot .ph::after { content: ''; position: absolute; bottom: 2px; left: 50%; transform: translateX(-50%); width: 8px; height: 3px; background: var(--amber); border-radius: 2px; }
+  .rb { width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--line); display: flex; align-items: center; justify-content: center; }
+  .rb i { width: 7px; height: 7px; border-radius: 50%; background: var(--mt); }
+  .rb.on { border-color: var(--amber); background: var(--amber-soft); }
+  .rb.on i { background: var(--amber); }
+  #home .lamps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  #home .lamp { min-height: 108px; border-radius: 14px; border: 1px solid var(--line); padding: 16px; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 6px; opacity: 0.68; }
+  #home .lamp svg { width: 30px; height: 30px; }
+  #home .lamp span { font-size: 14px; font-weight: 500; }
+  #home .lamp small { font-family: 'JetBrains Mono', monospace; font-size: 11.5px; color: var(--mt); }
+  #home .home-note { font-size: 13px; color: var(--mt); margin-top: 12px; }
+  #toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: var(--sheet); border: 1px solid var(--line); border-radius: 99px; padding: 8px 18px; font-size: 13px; opacity: 0; transition: opacity 0.25s; z-index: 12; pointer-events: none; }
+  #toast.on { opacity: 1; }
+
+  @media (orientation: portrait) {
+    #app { padding: 30px 18px 20px; gap: 14px; }
+    #hero { flex-direction: column; align-items: flex-start; gap: 18px; }
+    #clock { font-size: clamp(64px, 24vw, 118px); }
+    #sec { font-size: clamp(16px, 4.8vw, 22px); }
+    #wxHero { width: 100%; justify-content: space-between; text-align: right; padding-top: 14px; border-top: 1px solid var(--line); }
+    #wxHero .ic svg { width: clamp(44px, 13vw, 60px); height: clamp(44px, 13vw, 60px); }
+    #temp { font-size: clamp(50px, 16vw, 76px); }
+    #splineBox { height: 74px; }
+    #sun { height: 40px; }
+    #footRow { flex-direction: column; align-items: flex-start; gap: 6px; }
+    .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .rot-tile { grid-column: span 2; }
+  }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; } }
+</style>
+</head>
+<body>
+<div id="sky"></div>
+<div id="app">
+  <header id="topRow">
+    <div id="locGreet"><span id="cityLbl">Local</span> · <em id="greet" style="font-style:normal"></em></div>
+    <div id="date"></div>
+  </header>
+
+  <section id="hero">
+    <div id="clockZone" aria-label="Time, tap for controls">
+      <div id="clock">--<span class="c">:</span>--</div>
+      <div id="secWrap">
+        <div id="sec">--</div>
+        <div id="secTrack"><i></i></div>
+      </div>
+    </div>
+
+    <div id="wxHero">
+      <div class="ic"></div>
+      <div id="temp">--°</div>
+      <div id="wxMeta">
+        <div id="condT"></div>
+        <div id="condS1"></div>
+        <div id="condS2"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="forecastWrap" aria-label="Forecast curve, tap to toggle multi-day outlook">
+    <div id="splineBox">
+      <svg id="splineSvg" viewBox="0 0 600 44" preserveAspectRatio="none" aria-hidden="true"></svg>
+      <div id="splineNodes"></div>
+    </div>
+    <div id="hours"></div>
+    <div id="daysGrid"></div>
+  </section>
+
+  <footer id="bottomZone">
+    <div id="sun"><svg viewBox="0 0 680 34" preserveAspectRatio="none" aria-hidden="true"></svg><div id="sunOrb"></div></div>
+    <div id="footRow">
+      <div id="note"></div>
+      <div id="sunTxt"></div>
+    </div>
+  </footer>
+</div>
+
+<button id="handleBtn" type="button" aria-label="Open panel menu"><i></i></button>
+<button id="dot" type="button" aria-label="Service alerts"><i></i><span id="dotCount"></span></button>
+<div id="downlist"></div>
+<button id="err" type="button"></button>
+
+<div id="saver" aria-hidden="true"><iframe id="frame" allow="autoplay" referrerpolicy="no-referrer"></iframe><div id="saverTouch"></div><div id="saverHint">Tap anywhere to return</div></div>
+<div id="scrim"></div>
+<div id="menu" class="sheet">
+  <div class="sh-head"><div class="sh-title">Controls</div><div class="sh-actions"><button id="mReload" class="icon-btn" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg><span>Reload</span></button><button class="icon-btn close-sheet" type="button" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div></div>
+  <div class="tiles">
+    <button class="tile" id="mSlide" type="button"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="#C6C3BA" stroke-width="1.5"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="9" cy="9.5" r="1.8" fill="#EAB354" stroke="none"/><path d="M3.5 17l5-5 4 4 3-3 5 5" stroke="#74B9FF"/></svg><span class="lbl">Slideshow</span><small id="mSlideSub">Frame album</small></button>
+    <button class="tile" id="mHome" type="button"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="#C6C3BA" stroke-width="1.5"><path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.4 1.1 2.2h5c0-.8.4-1.6 1.1-2.2A6 6 0 0 0 12 3z" fill="rgba(234,179,84,.22)" stroke="#EAB354"/></svg><span class="lbl">Smart home</span><small>2 lamps</small></button>
+    <div class="tile rot-tile"><div class="rot"><span></span><button class="rb" type="button" data-r="2" aria-label="USB top"><i></i></button><span></span><button class="rb" type="button" data-r="3" aria-label="USB left"><i></i></button><div class="ph"></div><button class="rb" type="button" data-r="1" aria-label="USB right"><i></i></button><span></span><button class="rb" type="button" data-r="0" aria-label="USB bottom"><i></i></button><span></span></div><span class="lbl">USB side</span><small id="rotSub">Orientation</small></div>
+  </div>
+</div>
+<div id="home" class="sheet">
+  <div class="sh-head"><div class="sh-title"><button id="homeBack" class="icon-btn" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m15 18-6-6 6-6"/></svg></button><span>Smart Home</span></div><button class="icon-btn close-sheet" type="button" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
+  <div class="lamps"><div class="lamp"><svg viewBox="0 0 24 24" fill="none" stroke="#EAB354" stroke-width="1.5"><path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.4 1.1 2.2h5c0-.8.4-1.6 1.1-2.2A6 6 0 0 0 12 3z" fill="rgba(234,179,84,.18)"/></svg><span>Lamp 1</span><small>Tapo L530 · Standby</small></div><div class="lamp"><svg viewBox="0 0 24 24" fill="none" stroke="#EAB354" stroke-width="1.5"><path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.4 1.1 2.2h5c0-.8.4-1.6 1.1-2.2A6 6 0 0 0 12 3z" fill="rgba(234,179,84,.18)"/></svg><span>Lamp 2</span><small>Tapo L530 · Standby</small></div></div>
+  <p class="home-note">Tapo control turns on once the panel joins the same Wi-Fi network as the bulbs.</p>
+</div>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(function () {
+  var state = { frameUrl: '', idle: 120, down: [], lastTouch: Date.now(), saverOn: false, lux: null, wx: null, city: '', rotating: false, multiDay: false };
+  var DAYS = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+  var SHORT_DAYS = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+  var MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+  var ROT_LABELS = { '0': 'Bottom', '1': 'Right', '2': 'Top', '3': 'Left' };
+  var mid = 0;
+
+  function $(id) { return document.getElementById(id); }
+  function pad(n) { return n < 10 ? '0' + n : '' + n; }
+  function hm(d) { return pad(d.getHours()) + ':' + pad(d.getMinutes()); }
+  function dur(ms) { var m = Math.max(0, Math.round(ms / 60000)); return (m >= 60 ? Math.floor(m / 60) + 'h ' : '') + (m % 60) + 'm'; }
+  function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return { '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]; }); }
+
+  var CLOUD = '<g fill="#D7DBE2"><circle cx="24" cy="36" r="10"/><circle cx="36" cy="29" r="13"/><circle cx="47" cy="37" r="9"/><rect x="14" y="36" width="42" height="10" rx="5"/></g>';
+  var CLOUD_D = '<g fill="#7B8291"><circle cx="24" cy="36" r="10"/><circle cx="36" cy="29" r="13"/><circle cx="47" cy="37" r="9"/><rect x="14" y="36" width="42" height="10" rx="5"/></g>';
+  function sunIc(cx, cy, r) {
+    var s = '<g stroke="#EAB354" stroke-width="2.6" stroke-linecap="round">';
+    for (var i = 0; i < 8; i++) { var a = i * Math.PI / 4; s += '<line x1="' + (cx + Math.cos(a)*(r+4.5)).toFixed(1) + '" y1="' + (cy + Math.sin(a)*(r+4.5)).toFixed(1) + '" x2="' + (cx + Math.cos(a)*(r+8)).toFixed(1) + '" y2="' + (cy + Math.sin(a)*(r+8)).toFixed(1) + '"/>'; }
+    return s + '</g><circle cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="#F4C76A"/>';
+  }
+  function moonIc(cx, cy, r) { var id = 'mk' + (++mid); return '<mask id="' + id + '"><rect width="64" height="64" fill="#fff"/><circle cx="' + (cx + r*.55) + '" cy="' + (cy - r*.45) + '" r="' + (r*.82) + '" fill="#000"/></mask><circle cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="#CBD5E1" mask="url(#' + id + ')"/>'; }
+  function lines(col, pts) { var s = '<g stroke="' + col + '" stroke-width="2.8" stroke-linecap="round">'; pts.forEach(function (p) { s += '<line x1="' + p[0] + '" y1="' + p[1] + '" x2="' + p[2] + '" y2="' + p[3] + '"/>'; }); return s + '</g>'; }
+  function icon(code, day) {
+    var b;
+    if (code === 0) b = day ? sunIc(32, 32, 12) : moonIc(32, 32, 15);
+    else if (code <= 2) b = (day ? sunIc(22, 22, 8) : moonIc(22, 21, 10)) + CLOUD;
+    else if (code === 3) b = '<g transform="translate(6,-6) scale(.8)">' + CLOUD_D + '</g>' + CLOUD;
+    else if (code === 45 || code === 48) b = CLOUD + lines('#8B909A', [[12, 53, 52, 53], [20, 59, 44, 59]]);
+    else if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) b = CLOUD + lines('#74B9FF', [[24, 51, 20, 59], [34, 51, 30, 59], [44, 51, 40, 59]]);
+    else if ((code >= 71 && code <= 77) || code === 85 || code === 86) b = CLOUD + '<g fill="#F4F2EC"><circle cx="22" cy="54" r="2.5"/><circle cx="32" cy="58" r="2.5"/><circle cx="42" cy="54" r="2.5"/></g>';
+    else if (code >= 95) b = CLOUD + '<polygon points="35,43 26,55 32,55 28,64 41,50 35,50 39,43" fill="#EAB354"/>';
+    else b = CLOUD;
+    return '<svg viewBox="0 0 64 64" aria-hidden="true">' + b + '</svg>';
+  }
+  function condText(c) {
+    if (c === 0) return 'Clear'; if (c === 1) return 'Mostly clear'; if (c === 2) return 'Partly cloudy'; if (c === 3) return 'Overcast';
+    if (c === 45 || c === 48) return 'Fog'; if (c >= 51 && c <= 57) return 'Drizzle'; if (c >= 61 && c <= 67) return 'Rain';
+    if (c >= 71 && c <= 77) return 'Snow'; if (c >= 80 && c <= 82) return 'Showers'; if (c === 85 || c === 86) return 'Snow showers';
+    if (c >= 95) return 'Thunderstorm'; return '';
+  }
+
+  function updateSkyTint(w, h) {
+    var col = 'rgba(234, 179, 84, 0.08)';
+    if (w && w.current) {
+      var c = w.current.weather_code, day = !!w.current.is_day;
+      if ((c >= 51 && c <= 67) || (c >= 80 && c <= 82) || c >= 95) col = 'rgba(116, 185, 255, 0.11)';
+      else if (!day) col = 'rgba(129, 140, 248, 0.07)';
+      else if (h >= 16 && h <= 19) col = 'rgba(249, 115, 22, 0.11)';
+      else if (c === 0) col = 'rgba(234, 179, 84, 0.11)';
+      else col = 'rgba(148, 163, 184, 0.07)';
+    }
+    document.documentElement.style.setProperty('--sky-tint', col);
+  }
+
+  var lastMin = -1;
+  function tick() {
+    var d = new Date(), h = d.getHours(), s = d.getSeconds();
+    $('clock').innerHTML = pad(h) + '<span class="c">:</span>' + pad(d.getMinutes());
+    $('sec').textContent = pad(s);
+    $('secTrack').querySelector('i').style.width = ((s / 59) * 100).toFixed(1) + '%';
+    if (d.getMinutes() !== lastMin) {
+      lastMin = d.getMinutes();
+      $('date').textContent = DAYS[d.getDay()] + ', ' + d.getDate() + ' ' + MONTHS[d.getMonth()];
+      var g = h < 5 ? 'Good night' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : h < 22 ? 'Good evening' : 'Good night';
+      $('greet').textContent = g;
+      $('cityLbl').textContent = state.city || 'Local';
+      updateSkyTint(state.wx, h);
+      drawSun();
+    }
+    var night = (state.lux !== null && state.lux !== undefined) ? state.lux < 8 : (h >= 23 || h < 7);
+    document.body.classList.toggle('night', night);
+    if (!state.saverOn && state.frameUrl && (Date.now() - state.lastTouch) > state.idle * 1000) showSaver();
+  }
+
+  function drawSun() {
+    var w = state.wx; if (!w || !w.daily || !w.daily.sunrise) return;
+    var now = new Date(), sr = new Date(w.daily.sunrise[0]), ss = new Date(w.daily.sunset[0]);
+    if (isNaN(sr.getTime()) || isNaN(ss.getTime())) return;
+    var sr2 = w.daily.sunrise[1] ? new Date(w.daily.sunrise[1]) : null;
+    var t = (now - sr) / (ss - sr), up = t >= 0 && t <= 1, tc = Math.max(0, Math.min(1, t));
+    var x0 = 10, x1 = 670, base = 26;
+    var px = x0 + tc * (x1 - x0);
+    var py = base - Math.sin(tc * Math.PI) * 19;
+    var pts = [];
+    for (var i = 0; i <= 24; i++) {
+      var u = i / 24, x = x0 + u * (x1 - x0), y = base - Math.sin(u * Math.PI) * 19;
+      pts.push((i === 0 ? 'M' : 'L') + x.toFixed(1) + ',' + y.toFixed(1));
+    }
+    var path = pts.join(' ');
+    var s = '<defs><clipPath id="sclip"><rect x="0" y="0" width="' + px.toFixed(1) + '" height="34"/></clipPath></defs>' +
+      '<line x1="0" y1="' + base + '" x2="680" y2="' + base + '" stroke="rgba(255,255,255,0.10)" stroke-width="1" vector-effect="non-scaling-stroke"/>' +
+      '<path d="' + path + '" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="1.2" stroke-dasharray="3 5" vector-effect="non-scaling-stroke"/>';
+    var orb = $('sunOrb');
+    if (up) {
+      s += '<path d="' + path + '" fill="none" stroke="#EAB354" stroke-width="2" vector-effect="non-scaling-stroke" clip-path="url(#sclip)"/>' +
+           '<line x1="' + px.toFixed(1) + '" y1="' + py.toFixed(1) + '" x2="' + px.toFixed(1) + '" y2="' + base + '" stroke="rgba(234,179,84,0.35)" stroke-width="1" vector-effect="non-scaling-stroke"/>';
+      orb.style.display = 'block';
+      orb.style.left = ((px / 680) * 100).toFixed(2) + '%';
+      orb.style.top = ((py / 34) * 100).toFixed(2) + '%';
+    } else {
+      orb.style.display = 'none';
+    }
+    document.querySelector('#sun svg').innerHTML = s;
+    var midTxt = t < 0 ? 'Sunrise in ' + dur(sr - now) : up ? 'Sunset in ' + dur(ss - now) : (sr2 && !isNaN(sr2.getTime()) ? 'Sunrise in ' + dur(sr2 - now) : 'After sunset');
+    $('sunTxt').innerHTML = '↑ ' + hm(sr) + ' · <strong>' + midTxt + '</strong> · ↓ ' + hm(ss);
+  }
+
+  function smoothPath(pts) {
+    if (!pts.length) return '';
+    if (pts.length === 1) return 'M' + pts[0].x + ',' + pts[0].y;
+    var d = 'M' + pts[0].x.toFixed(1) + ',' + pts[0].y.toFixed(1);
+    for (var i = 0; i < pts.length - 1; i++) {
+      var p0 = pts[i === 0 ? 0 : i - 1];
+      var p1 = pts[i];
+      var p2 = pts[i + 1];
+      var p3 = pts[i + 2 < pts.length ? i + 2 : pts.length - 1];
+      var c1x = p1.x + (p2.x - p0.x) / 6, c1y = p1.y + (p2.y - p0.y) / 6;
+      var c2x = p2.x - (p3.x - p1.x) / 6, c2y = p2.y - (p3.y - p1.y) / 6;
+      d += ' C' + c1x.toFixed(1) + ',' + c1y.toFixed(1) + ' ' + c2x.toFixed(1) + ',' + c2y.toFixed(1) + ' ' + p2.x.toFixed(1) + ',' + p2.y.toFixed(1);
+    }
+    return d;
+  }
+
+  function renderWx(w) {
+    if (!w || !w.current) return;
+    state.wx = w;
+    var cu = w.current, day = !!cu.is_day;
+    $('wxHero').querySelector('.ic').innerHTML = icon(cu.weather_code, day);
+    $('temp').textContent = Math.round(cu.temperature_2m) + '°';
+    $('condT').textContent = condText(cu.weather_code);
+    if (w.daily && w.daily.temperature_2m_max) $('condS1').textContent = 'H ' + Math.round(w.daily.temperature_2m_max[0]) + '° · L ' + Math.round(w.daily.temperature_2m_min[0]) + '°';
+    var bits = [];
+    if (cu.apparent_temperature !== undefined) bits.push('Feels ' + Math.round(cu.apparent_temperature) + '°');
+    if (cu.wind_speed_10m !== undefined) bits.push(Math.round(cu.wind_speed_10m) + ' km/h');
+    $('condS2').textContent = bits.join(' · ');
+    updateSkyTint(w, new Date().getHours());
+
+    var H = w.hourly || {}, times = H.time || [], idx = -1, pref = (cu.time || '').slice(0, 13);
+    for (var i = 0; i < times.length; i++) if (times[i].slice(0, 13) === pref) { idx = i; break; }
+    if (idx < 0 && times.length > 0) idx = 0;
+
+    var nodes = [], out = '', bestP = 0, bestAt = null, snowy = false;
+    if (idx >= 0) {
+      for (var k = 0; k < 6; k++) {
+        var j = idx + k * 2; if (j >= times.length) break;
+        var code = k === 0 ? cu.weather_code : H.weather_code[j];
+        var tp = k === 0 ? cu.temperature_2m : H.temperature_2m[j];
+        var dj = k === 0 ? day : !!H.is_day[j];
+        var pp = H.precipitation_probability ? (H.precipitation_probability[j] || 0) : 0;
+        nodes.push({ x: 50 + k * 100, temp: tp, isNow: k === 0 });
+        out += '<div class="h"><div class="pbar"><i style="width:' + Math.max(0, Math.min(100, pp)) + '%"></i></div>' +
+               '<div class="row">' + icon(code, dj) + '<span class="tm' + (k === 0 ? ' is-now' : '') + '">' + (k === 0 ? 'Now' : times[j].slice(11, 16)) + '</span></div></div>';
+      }
+      for (var m = idx; m < Math.min(times.length, idx + 7); m++) {
+        var p = H.precipitation_probability ? (H.precipitation_probability[m] || 0) : 0;
+        if (p > bestP) { bestP = p; bestAt = m; var hc = H.weather_code[m]; snowy = (hc >= 71 && hc <= 86 && !(hc >= 80 && hc <= 82)); }
+      }
+    }
+    $('hours').innerHTML = out;
+
+    if (nodes.length >= 2) {
+      var minT = nodes[0].temp, maxT = nodes[0].temp;
+      nodes.forEach(function (n) { if (n.temp < minT) minT = n.temp; if (n.temp > maxT) maxT = n.temp; });
+      var span = maxT - minT;
+      var pts = nodes.map(function (n) {
+        var norm = span < 0.5 ? 0.5 : (n.temp - minT) / span;
+        return { x: n.x, y: 38 - norm * 14, temp: n.temp, isNow: n.isNow };
+      });
+      var lineD = smoothPath(pts);
+      var areaD = lineD + ' L' + pts[pts.length - 1].x + ',44 L' + pts[0].x + ',44 Z';
+      $('splineSvg').innerHTML =
+        '<defs><linearGradient id="tempFill" x1="0" y1="0" x2="0" y2="1">' +
+        '<stop offset="0%" stop-color="#EAB354" stop-opacity="0.22"/>' +
+        '<stop offset="100%" stop-color="#EAB354" stop-opacity="0"/>' +
+        '</linearGradient></defs>' +
+        '<path d="' + areaD + '" fill="url(#tempFill)"/>' +
+        '<path d="' + lineD + '" fill="none" stroke="#EAB354" stroke-width="2" vector-effect="non-scaling-stroke"/>';
+
+      var nHtml = '';
+      pts.forEach(function (pt) {
+        var leftPct = ((pt.x / 600) * 100).toFixed(2) + '%';
+        var topPct = ((pt.y / 44) * 100).toFixed(2) + '%';
+        nHtml += '<div class="s-dot' + (pt.isNow ? ' now' : '') + '" style="left:' + leftPct + ';top:' + topPct + '"></div>' +
+                 '<div class="s-lbl" style="left:' + leftPct + ';top:' + topPct + '">' + Math.round(pt.temp) + '°</div>';
+      });
+      $('splineNodes').innerHTML = nHtml;
+    }
+
+    // Populate optional 5-day outlook (shown when user taps the forecast band)
+    if (w.daily && w.daily.time && w.daily.time.length > 2) {
+      var dHtml = '';
+      for (var dIdx = 1; dIdx < Math.min(6, w.daily.time.length); dIdx++) {
+        var dt = new Date(w.daily.time[dIdx] + 'T12:00:00');
+        var dName = isNaN(dt.getTime()) ? ('+' + dIdx + 'd') : (dIdx === 1 ? 'Tmrw' : SHORT_DAYS[dt.getDay()]);
+        var dc = w.daily.weather_code ? w.daily.weather_code[dIdx] : 3;
+        dHtml += '<div class="dy"><div class="dn">' + dName + '</div>' + icon(dc, true) +
+                 '<div class="dr">' + Math.round(w.daily.temperature_2m_max[dIdx]) + '° <em>' + Math.round(w.daily.temperature_2m_min[dIdx]) + '°</em></div></div>';
+      }
+      $('daysGrid').innerHTML = dHtml;
+    }
+
+    var note = $('note');
+    if (bestP >= 40 && bestAt !== null) {
+      note.className = 'rain';
+      note.innerHTML = icon(snowy ? 71 : 61, true) + '<span>' + (snowy ? 'Snow' : 'Rain') + (bestAt === idx ? ' likely now' : ' expected around ' + times[bestAt].slice(11, 16)) + ' · ' + bestP + '%</span>';
+    } else if (w.daily && w.daily.temperature_2m_max && w.daily.temperature_2m_max.length > 1) {
+      note.className = '';
+      var tc = w.daily.weather_code ? w.daily.weather_code[1] : 3;
+      note.innerHTML = icon(tc, true) + '<span>Tomorrow · ' + condText(tc) + ' · ' + Math.round(w.daily.temperature_2m_max[1]) + '° / ' + Math.round(w.daily.temperature_2m_min[1]) + '°</span>';
+    }
+    drawSun();
+  }
+
+  function render(s) {
+    state.frameUrl = s.frame_url || '';
+    if ($('mSlideSub')) $('mSlideSub').textContent = s.frame_album ? (s.frame_album.count + ' photos') : 'Empty album';
+    state.idle = s.idle_seconds || 120; state.down = s.down || []; state.city = s.city || '';
+    state.lux = (s.sensor && typeof s.sensor.lux === 'number' && (Date.now() / 1000 - (s.sensor.ts || 0)) < 120) ? s.sensor.lux : null;
+    renderWx(s.weather); lastMin = -1; tick();
+    var dot = $('dot'), list = $('downlist');
+    if (!state.down.length) { dot.style.display = 'none'; list.style.display = 'none'; }
+    else { dot.style.display = 'inline-flex'; $('dotCount').textContent = state.down.length + ' down'; list.innerHTML = '<div class="dl-title">Offline services</div>' + state.down.map(function (n) { return '<div>● ' + esc(n) + '</div>'; }).join(''); }
+    $('err').classList.remove('on');
+  }
+
+  function load() { fetch('/api/panel/summary', { cache: 'no-store' }).then(function (r) { if (!r.ok) throw 0; return r.json(); }).then(render).catch(function () { $('err').textContent = 'Offline · tap to retry'; $('err').classList.add('on'); }); }
+  function nudge() { $('app').style.transform = 'translate(' + Math.round((Math.random() - 0.5) * 6) + 'px,' + Math.round((Math.random() - 0.5) * 4) + 'px)'; }
+
+  $('forecastWrap').addEventListener('click', function () {
+    if (!$('daysGrid').children.length) return;
+    state.multiDay = !state.multiDay;
+    $('forecastWrap').classList.toggle('show-days', state.multiDay);
+  });
+
+  var hintTimer = null;
+  function frameSrc() { return state.frameUrl ? state.frameUrl + '&layout=' + (innerWidth > innerHeight ? 'landscape' : 'portrait') : ''; }
+  function showSaver() { var s = frameSrc(); if (!s) return false; var f = $('frame'); if (f.getAttribute('src') !== s) f.setAttribute('src', s); $('saver').classList.add('on'); state.saverOn = true; closeSheets(); var h = $('saverHint'); h.classList.add('show'); clearTimeout(hintTimer); hintTimer = setTimeout(function () { h.classList.remove('show'); }, 2600); return true; }
+  function hideSaver() { $('saver').classList.remove('on'); state.saverOn = false; state.lastTouch = Date.now(); }
+  function touched() { state.lastTouch = Date.now(); }
+  ['touchstart', 'mousedown', 'keydown'].forEach(function (ev) { document.addEventListener(ev, touched, { passive: true }); });
+  $('saverTouch').addEventListener('click', hideSaver);
+  $('saverTouch').addEventListener('touchstart', function (e) { e.preventDefault(); hideSaver(); }, { passive: false });
+  $('dot').addEventListener('click', function (e) { e.stopPropagation(); var l = $('downlist'); l.style.display = l.style.display === 'block' ? 'none' : 'block'; });
+  $('err').addEventListener('click', load);
+  window.polarisPanel = { showSaver: showSaver, hideSaver: hideSaver, touched: touched };
+
+  var pageSig = null;
+  function sig(t) { var x = 0; for (var i = 0; i < t.length; i++) x = (x * 31 + t.charCodeAt(i)) | 0; return t.length + ':' + x; }
+  function checkUpdate() { fetch('/panel', { cache: 'no-store' }).then(function (r) { return r.ok ? r.text() : null; }).then(function (t) { if (!t) return; var s = sig(t); if (pageSig === null) pageSig = s; else if (s !== pageSig) location.reload(); }).catch(function () {}); }
+  checkUpdate(); setInterval(checkUpdate, 300000);
+
+  var menuTimer = null, toastTimer = null;
+  function openSheet(n) { $('downlist').style.display = 'none'; document.body.classList.remove('m-menu', 'm-home'); document.body.classList.add('m-' + n); armClose(); markRot(); }
+  function closeSheets() { clearTimeout(menuTimer); document.body.classList.remove('m-menu', 'm-home'); }
+  function armClose() { clearTimeout(menuTimer); menuTimer = setTimeout(closeSheets, 12000); }
+  function toast(t) { var x = $('toast'); x.textContent = t; x.classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(function () { x.classList.remove('on'); }, 3500); }
+
+  $('clockZone').addEventListener('click', function () { openSheet('menu'); });
+  $('handleBtn').addEventListener('click', function () { openSheet('menu'); });
+  $('scrim').addEventListener('click', closeSheets);
+  Array.prototype.forEach.call(document.querySelectorAll('.close-sheet'), function (b) { b.addEventListener('click', closeSheets); });
+  document.addEventListener('click', function (e) { var l = $('downlist'); if (l.style.display === 'block' && !l.contains(e.target) && e.target !== $('dot')) l.style.display = 'none'; });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { closeSheets(); $('downlist').style.display = 'none'; if (state.saverOn) hideSaver(); } });
+
+  var ty = null, sy = null;
+  document.addEventListener('touchstart', function (e) { var y = e.touches[0].clientY; ty = (!document.body.classList.contains('m-menu') && !document.body.classList.contains('m-home') && y < innerHeight * 0.14) ? y : null; }, { passive: true });
+  document.addEventListener('touchmove', function (e) { if (ty !== null && e.touches[0].clientY - ty > Math.max(24, innerHeight * 0.06)) { ty = null; openSheet('menu'); } }, { passive: true });
+  ['menu', 'home'].forEach(function (id) {
+    var el = $(id);
+    el.addEventListener('click', function (e) { e.stopPropagation(); armClose(); });
+    el.addEventListener('touchstart', function (e) { sy = e.touches[0].clientY; armClose(); }, { passive: true });
+    el.addEventListener('touchmove', function (e) { if (sy !== null && sy - e.touches[0].clientY > 42) { sy = null; closeSheets(); } }, { passive: true });
+  });
+
+  $('mSlide').addEventListener('click', function () { closeSheets(); if (!showSaver()) toast('Add photos to "Frame" in Immich'); });
+  $('mHome').addEventListener('click', function () { openSheet('home'); });
+  $('homeBack').addEventListener('click', function () { openSheet('menu'); });
+  $('mReload').addEventListener('click', function () { location.reload(); });
+
+  function curRot() { try { var v = localStorage.getItem('rot'); if (v !== null && ROT_LABELS[v]) return v; } catch (e) {} return innerWidth > innerHeight ? '1' : '0'; }
+  function markRot() { var r = curRot(); Array.prototype.forEach.call(document.querySelectorAll('.rb'), function (b) { b.classList.toggle('on', b.getAttribute('data-r') === r); }); if ($('rotSub')) $('rotSub').textContent = 'Port: ' + ROT_LABELS[r]; }
+  Array.prototype.forEach.call(document.querySelectorAll('.rb'), function (b) {
+    b.addEventListener('click', function () {
+      if (state.rotating) return; var r = b.getAttribute('data-r'), prev = curRot(); state.rotating = true; armClose();
+      fetch('/api/panel/rotate?to=' + r, { method: 'POST' }).then(function (x) {
+        if (!x.ok) throw 0; try { localStorage.setItem('rot', r); } catch (e) {} markRot(); closeSheets();
+      }).catch(function () { try { localStorage.setItem('rot', prev); } catch (e) {} markRot(); toast('Rotate unavailable · turn on Wireless debugging'); })
+      .finally(function () { state.rotating = false; });
+    });
+  });
+
+  window.addEventListener('resize', function () { markRot(); if (state.saverOn) { var f = $('frame'), s = frameSrc(); if (f.getAttribute('src') !== s) f.setAttribute('src', s); } });
+  tick(); load();
+  setInterval(tick, 1000); setInterval(load, 60000); setInterval(nudge, 900000);
+  setTimeout(function () { location.reload(); }, 6 * 3600 * 1000);
+})();
+</script>
+</body>
+</html>
