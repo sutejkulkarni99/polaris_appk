@@ -169,9 +169,12 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
         return try {
             val req = Request.Builder().url(url).build()
             client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return null
-                val body = resp.body?.string().orEmpty()
-                PanelJsonParser.parseOpenMeteoWeather(body, prefs.standaloneCity)
+                if (!resp.isSuccessful) {
+                    null
+                } else {
+                    val body = resp.body?.string().orEmpty()
+                    PanelJsonParser.parseOpenMeteoWeather(body, prefs.standaloneCity)
+                }
             }
         } catch (_: Exception) {
             null

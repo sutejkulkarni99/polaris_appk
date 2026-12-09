@@ -21,7 +21,7 @@ import javax.net.ssl.X509TrustManager
  * Builds an OkHttpClient that trusts both the device's system CAs and
  * bundled Let's Encrypt ISRG Root X1 + X2 certificates.
  *
- * This fixes HTTPS MagicDNS (`https://*.ts.net`) and Open-Meteo connections
+ * This fixes HTTPS MagicDNS (`https://polaris.tailnet.ts.net`) and Open-Meteo connections
  * on older Android tablets/phones (e.g. Samsung Galaxy Tab S2 on Android 7.0).
  */
 object PolarisTls {
