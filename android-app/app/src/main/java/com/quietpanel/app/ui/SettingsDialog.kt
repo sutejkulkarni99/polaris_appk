@@ -88,17 +88,37 @@ class SettingsDialog(
         val editDevice = field("Device ID (e.g. op6t)", prefs.deviceId, false).apply {
             layoutParams = LinearLayout.LayoutParams(0, dp(40), 1.4f).apply { marginEnd = dp(6) }
         }
-        val editWake = field("Wake 0.2–0.9", prefs.wakeThreshold.toString(), true).apply {
+        val editWake = field("Wake strictness 0.3–0.9", prefs.wakeThreshold.toString(), true).apply {
             layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f)
         }
         row.addView(editDevice); row.addView(editWake)
         v2.addView(row)
         val swVoice = sw("Voice: mic button + hand wave", prefs.voiceEnabled)
-        val swWake = sw("Hands-free wake word \"Hey Jarvis\" (beta · $wakeStatus)", prefs.wakeWordEnabled)
+        val swWake = sw("Hands-free: say \"Polaris\" / \"Hey Polaris\" ($wakeStatus)", prefs.wakeWordEnabled)
         val swSpeak = sw("Speak replies & announcements", prefs.speakReplies)
         val swWave = sw("Hand wave over proximity sensor starts listening", prefs.proximityWave)
         val swLoc = sw("Use device location for weather & city", prefs.useLocation)
-        listOf(swVoice, swWake, swSpeak, swWave, swLoc).forEach { v2.addView(it) }
+        val swFollow = sw("Follow-up: keep listening briefly after a reply", prefs.followUp)
+        val swBrief = sw("Morning briefing on the first wave after 06:00", prefs.morningBriefing)
+        listOf(swVoice, swWake, swSpeak, swFollow, swWave, swBrief, swLoc).forEach { v2.addView(it) }
+
+        v2.addView(label("Departures screen in the rotation (hours, 0–24). Same value = off, 0 and 24 = all day"))
+        val trow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) }
+        }
+        val editTStart = field("From (6)", prefs.transitStartHour.toString(), true).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(6) }
+        }
+        val editTEnd = field("Until (10)", prefs.transitEndHour.toString(), true).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(6) }
+        }
+        val editTDur = field("Show s (20)", prefs.transitDurSec.toString(), true).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f)
+        }
+        trow.addView(editTStart); trow.addView(editTEnd); trow.addView(editTDur)
+        v2.addView(trow)
+        v2.addView(label("Tips: long-press the mic for departures now · tap the timer badge for time left, long-press to cancel.", top = 8))
         content.addView(v2, (content.childCount - 1).coerceAtLeast(0))
 
         b.btnTestConn.setOnClickListener {
@@ -127,12 +147,17 @@ class SettingsDialog(
             val tempVal = b.editOverheatC.text.toString().toIntOrNull() ?: 39
             prefs.overheatTempC = tempVal.coerceIn(32, 50)
             prefs.deviceId = editDevice.text.toString()
-            prefs.wakeThreshold = editWake.text.toString().toFloatOrNull() ?: 0.5f
+            prefs.wakeThreshold = editWake.text.toString().toFloatOrNull() ?: 0.6f
+            prefs.transitStartHour = editTStart.text.toString().toIntOrNull() ?: 6
+            prefs.transitEndHour = editTEnd.text.toString().toIntOrNull() ?: 10
+            prefs.transitDurSec = editTDur.text.toString().toIntOrNull() ?: 20
+            prefs.morningBriefing = swBrief.isChecked
             prefs.voiceEnabled = swVoice.isChecked
             prefs.wakeWordEnabled = swWake.isChecked
             prefs.speakReplies = swSpeak.isChecked
             prefs.proximityWave = swWave.isChecked
             prefs.useLocation = swLoc.isChecked
+            prefs.followUp = swFollow.isChecked
 
             dialog.dismiss()
             onSaved()

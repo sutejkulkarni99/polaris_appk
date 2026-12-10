@@ -33,6 +33,9 @@ import com.quietpanel.app.ui.ControlsDialog
 import com.quietpanel.app.ui.SceneGestures
 import com.quietpanel.app.ui.SettingsDialog
 import com.quietpanel.app.ui.SmartHomeDialog
+import com.quietpanel.app.ui.TransitBoard
+import org.json.JSONObject
+import java.util.Calendar
 import java.util.Date
 
 class MainActivity : AppCompatActivity() {
@@ -59,6 +62,15 @@ class MainActivity : AppCompatActivity() {
     private var lastAnnounceId: String = ""
     private var lastLocationMs: Long = 0L
     private var permissionsAsked = false
+
+    // v2.2 departures board
+    private lateinit var transit: TransitBoard
+    private var transitData: JSONObject? = null
+    private var lastTransitFetchMs: Long = 0L
+    private var transitFetching = false
+    private var transitInRotation = false
+    private var transitElapsed = 0
+    private var transitManualUntil = 0L
 
     private val tickRunnable = object : Runnable {
         override fun run() {
@@ -195,15 +207,25 @@ class MainActivity : AppCompatActivity() {
                 lastTouchMs = System.currentTimeMillis()
                 if (slideshowActive) hideSlideshow()
             },
-            onNeedPermission = { ensurePermissions(force = true) }
+            onNeedPermission = { ensurePermissions(force = true) },
+            onShowTransit = { showTransitManual() }
         )
         proximity = ProximityWave(this) {
             lastTouchMs = System.currentTimeMillis()
             if (slideshowActive) hideSlideshow()
-            if (prefs.voiceEnabled) voice.startListening("wave")
+            if (!voice.onWave() && prefs.voiceEnabled) {
+                if (briefingDue()) { prefs.lastBriefingDay = todayKey(); voice.briefing() }
+                else voice.startListening("wave")
+            }
         }
         binding.micButton.setOnClickListener { voice.startListening("tap") }
-        binding.voiceCard.setOnClickListener { binding.voiceCard.visibility = View.GONE }
+        binding.micButton.setOnLongClickListener { showTransitManual(); true }
+        binding.timerBadge.setOnClickListener { voice.onBadgeTap() }
+        binding.timerBadge.setOnLongClickListener { voice.onBadgeLongPress(); true }
+        binding.voiceCard.setOnClickListener { voice.onCardTap() }
+
+        transit = TransitBoard(this, binding.transitBoard)
+        binding.transitBoard.setOnClickListener { endTransit() }
 
         applyOrientation()
         repository.loadCachedPolaris()?.let {
@@ -249,6 +271,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun onSecondTick() {
         uiController.tickClock(Date())
+        voice.tick()
+        transitTick()
         brightnessController.recompute(snap = false)
 
         val light = brightnessController.currentLightState()
@@ -261,7 +285,15 @@ class MainActivity : AppCompatActivity() {
             } else {
                 prefs.wxDurSec
             }
-            if (uiController.elapsedSec >= limit) {
+            if (transitInRotation) {
+                // departures board is up as the 3rd screen
+            } else if (uiController.elapsedSec >= limit && uiController.currentScene == ClockWeatherController.Scene.WEATHER &&
+                inTransitWindow() && transitData != null) {
+                transitInRotation = true
+                transitElapsed = 0
+                transit.bind(transitData)
+                transit.show()
+            } else if (uiController.elapsedSec >= limit) {
                 val next = if (uiController.currentScene == ClockWeatherController.Scene.CLOCK) {
                     ClockWeatherController.Scene.WEATHER
                 } else {
@@ -275,7 +307,8 @@ class MainActivity : AppCompatActivity() {
 
         val frameUrl = currentSummary?.frameUrl.orEmpty()
         val idleSec = currentSummary?.idleSeconds ?: 120
-        if (!slideshowActive && frameUrl.isNotBlank() && (System.currentTimeMillis() - lastTouchMs) > idleSec * 1000L) {
+        if (!slideshowActive && frameUrl.isNotBlank() && !inTransitWindow() && !transit.isShowing &&
+            (System.currentTimeMillis() - lastTouchMs) > idleSec * 1000L) {
             showSlideshow()
         }
 
@@ -293,7 +326,8 @@ class MainActivity : AppCompatActivity() {
         if (prefs.voiceEnabled && ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             wanted.add(Manifest.permission.RECORD_AUDIO)
         }
-        if (prefs.useLocation && ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+        if (prefs.useLocation && ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            wanted.add(Manifest.permission.ACCESS_FINE_LOCATION)
             wanted.add(Manifest.permission.ACCESS_COARSE_LOCATION)
         }
         permissionsAsked = true
@@ -377,6 +411,67 @@ class MainActivity : AppCompatActivity() {
             battery = batteryMonitor.latestState,
             summary = currentSummary
         )
+    }
+
+    // ---------------- v2.2: departures board ----------------
+    private fun inTransitWindow(): Boolean {
+        val st = prefs.transitStartHour; val en = prefs.transitEndHour
+        if (st == en) return false
+        val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        return if (st < en) h in st until en else (h >= st || h < en)
+    }
+
+    private fun transitTick() {
+        val now = System.currentTimeMillis()
+        val wanted = inTransitWindow() || transit.isShowing
+        if (wanted && !transitFetching && now - lastTransitFetchMs > 60_000L && prefs.serverUrl.isNotBlank()) {
+            transitFetching = true
+            lastTransitFetchMs = now
+            repository.fetchTransitAsync { data ->
+                mainHandler.post {
+                    transitFetching = false
+                    if (data != null) transitData = data
+                    if (transit.isShowing) transit.bind(transitData)
+                }
+            }
+        }
+        if (transitInRotation) {
+            transitElapsed++
+            if (transitElapsed >= prefs.transitDurSec || !inTransitWindow()) endTransit()
+        } else if (transit.isShowing && transitManualUntil in 1L until now) {
+            endTransit()
+        }
+    }
+
+    private fun showTransitManual() {
+        if (slideshowActive) hideSlideshow()
+        lastTouchMs = System.currentTimeMillis()
+        transitManualUntil = System.currentTimeMillis() + 60_000L
+        transitInRotation = false
+        transit.bind(transitData)
+        transit.show()
+        if (System.currentTimeMillis() - lastTransitFetchMs > 20_000L) lastTransitFetchMs = 0L
+    }
+
+    private fun endTransit() {
+        transit.hide()
+        transitManualUntil = 0L
+        if (transitInRotation) {
+            transitInRotation = false
+            uiController.switchTo(ClockWeatherController.Scene.CLOCK)
+        }
+        lastTouchMs = System.currentTimeMillis()
+    }
+
+    private fun todayKey(): String {
+        val c = Calendar.getInstance()
+        return "${c.get(Calendar.YEAR)}-${c.get(Calendar.DAY_OF_YEAR)}"
+    }
+
+    private fun briefingDue(): Boolean {
+        if (!prefs.morningBriefing) return false
+        val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        return h in 6..11 && prefs.lastBriefingDay != todayKey()
     }
 
     private fun showSlideshow(): Boolean {

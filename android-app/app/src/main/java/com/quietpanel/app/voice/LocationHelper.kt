@@ -13,17 +13,18 @@ import androidx.core.content.ContextCompat
 import com.quietpanel.app.data.PanelPrefs
 import java.util.Locale
 
-/** Coarse location (network provider, no Google services), rounded to ~1 km, stored in prefs. */
+/** Device location (network/GPS, no Google services), rounded to ~10 m, stored in prefs. Sent only to Polaris. */
 class LocationHelper(private val context: Context, private val prefs: PanelPrefs) {
     private val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
 
-    fun hasPermission(): Boolean =
-        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    private fun granted(p: String) = ContextCompat.checkSelfPermission(context, p) == PackageManager.PERMISSION_GRANTED
+    fun hasPermission(): Boolean = granted(Manifest.permission.ACCESS_FINE_LOCATION) || granted(Manifest.permission.ACCESS_COARSE_LOCATION)
+    private val fine: Boolean get() = granted(Manifest.permission.ACCESS_FINE_LOCATION)
 
     private fun store(loc: Location?) {
         if (loc == null) return
-        prefs.lastLat = String.format(Locale.US, "%.2f", loc.latitude)
-        prefs.lastLon = String.format(Locale.US, "%.2f", loc.longitude)
+        prefs.lastLat = String.format(Locale.US, "%.4f", loc.latitude)
+        prefs.lastLon = String.format(Locale.US, "%.4f", loc.longitude)
     }
 
     @SuppressLint("MissingPermission")
@@ -35,8 +36,13 @@ class LocationHelper(private val context: Context, private val prefs: PanelPrefs
             val last = providers.mapNotNull { p -> try { lm.getLastKnownLocation(p) } catch (_: Exception) { null } }
                 .maxByOrNull { it.time }
             store(last)
-            if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                lm.requestSingleUpdate(LocationManager.NETWORK_PROVIDER, object : LocationListener {
+            val provider = when {
+                fine && lm.isProviderEnabled(LocationManager.GPS_PROVIDER) && (last == null || (last.accuracy > 100f)) -> LocationManager.GPS_PROVIDER
+                lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
+                else -> null
+            }
+            if (provider != null) {
+                lm.requestSingleUpdate(provider, object : LocationListener {
                     override fun onLocationChanged(location: Location) { store(location) }
                     override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
                     override fun onProviderEnabled(provider: String) {}

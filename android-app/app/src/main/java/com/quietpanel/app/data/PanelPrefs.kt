@@ -98,13 +98,13 @@ class PanelPrefs(context: Context) {
         set(v) = prefs.edit().putBoolean("voice_enabled", v).apply()
 
     var wakeWordEnabled: Boolean
-        get() = prefs.getBoolean("wake_word_enabled", false)
-        set(v) = prefs.edit().putBoolean("wake_word_enabled", v).apply()
+        get() = prefs.getBoolean("wake_polaris", true)
+        set(v) = prefs.edit().putBoolean("wake_polaris", v).apply()
 
-    // 0.3 (sensitive) .. 0.8 (strict)
+    // Vosk wake confidence: 0.3 (sensitive) .. 0.9 (strict)
     var wakeThreshold: Float
-        get() = prefs.getFloat("wake_threshold", 0.5f).coerceIn(0.2f, 0.9f)
-        set(v) = prefs.edit().putFloat("wake_threshold", v.coerceIn(0.2f, 0.9f)).apply()
+        get() = prefs.getFloat("wake_conf", 0.6f).coerceIn(0.2f, 0.9f)
+        set(v) = prefs.edit().putFloat("wake_conf", v.coerceIn(0.2f, 0.9f)).apply()
 
     var proximityWave: Boolean
         get() = prefs.getBoolean("proximity_wave", true)
@@ -113,6 +113,35 @@ class PanelPrefs(context: Context) {
     var speakReplies: Boolean
         get() = prefs.getBoolean("speak_replies", true)
         set(v) = prefs.edit().putBoolean("speak_replies", v).apply()
+
+    var followUp: Boolean
+        get() = prefs.getBoolean("follow_up", true)
+        set(v) = prefs.edit().putBoolean("follow_up", v).apply()
+
+    // ---- v2.2: transit board window (hours, local). start == end -> off; 0..24 -> all day ----
+    var transitStartHour: Int
+        get() = prefs.getInt("transit_start_h", 6).coerceIn(0, 24)
+        set(v) = prefs.edit().putInt("transit_start_h", v.coerceIn(0, 24)).apply()
+
+    var transitEndHour: Int
+        get() = prefs.getInt("transit_end_h", 10).coerceIn(0, 24)
+        set(v) = prefs.edit().putInt("transit_end_h", v.coerceIn(0, 24)).apply()
+
+    var transitDurSec: Int
+        get() = prefs.getInt("transit_dur_sec", 20).coerceIn(5, 300)
+        set(v) = prefs.edit().putInt("transit_dur_sec", v.coerceIn(5, 300)).apply()
+
+    var morningBriefing: Boolean
+        get() = prefs.getBoolean("morning_briefing", true)
+        set(v) = prefs.edit().putBoolean("morning_briefing", v).apply()
+
+    var lastBriefingDay: String
+        get() = prefs.getString("last_briefing_day", "") ?: ""
+        set(v) = prefs.edit().putString("last_briefing_day", v).apply()
+
+    var timeItemsJson: String
+        get() = prefs.getString("time_items", "[]") ?: "[]"
+        set(v) = prefs.edit().putString("time_items", v).apply()
 
     var lastReloadToken: String
         get() = prefs.getString("last_reload_token", "") ?: ""

@@ -3,6 +3,8 @@ package com.quietpanel.app.voice
 import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.Handler
 import android.os.Looper
 import android.view.HapticFeedbackConstants
@@ -11,11 +13,17 @@ import androidx.core.content.ContextCompat
 import com.quietpanel.app.data.Announcement
 import com.quietpanel.app.data.PanelPrefs
 import com.quietpanel.app.data.PanelRepository
+import com.quietpanel.app.data.VoiceResult
 import com.quietpanel.app.databinding.ActivityMainBinding
+import org.json.JSONArray
+import java.util.Locale
 
 /**
- * Voice flow: [wake word | mic tap | hand wave] -> record -> Polaris /api/panel/voice -> show + speak reply.
- * Owns the microphone: the wake-word engine is paused while recording/speaking and resumed afterwards.
+ * Voice flow (v2.2):
+ *   ["Polaris" (Vosk, on device) | mic tap | hand wave] -> record -> Polaris /api/panel/voice
+ *   -> run device actions (timers, alarms, reminders, show departures) -> show + speak reply -> optional follow-up.
+ * Timers/alarms/reminders run here (TimeKeeper) and ring until stopped by tap, wave or saying "stop" / "snooze".
+ * Saying "Polaris" while a reply is playing interrupts it (barge-in).
  */
 class VoiceController(
     private val activity: Activity,
@@ -23,150 +31,349 @@ class VoiceController(
     private val prefs: PanelPrefs,
     private val repository: PanelRepository,
     private val onActivity: () -> Unit,
-    private val onNeedPermission: () -> Unit
+    private val onNeedPermission: () -> Unit,
+    private val onShowTransit: () -> Unit
 ) {
-    enum class State { IDLE, LISTENING, THINKING, SPEAKING }
+    enum class State { IDLE, LISTENING, THINKING, SPEAKING, RINGING }
 
     private val main = Handler(Looper.getMainLooper())
     private val recorder = VoiceRecorder()
     private val player = VoicePlayer(activity)
-    private val wake = WakeWordEngine(activity, { prefs.wakeThreshold }) { main.post { startListening("wake") } }
-    private val hideCard = Runnable { binding.voiceCard.visibility = View.GONE }
+    val keeper = TimeKeeper(activity, prefs)
+    private val vosk = VoskEngine(activity, { prefs.wakeThreshold }, { main.post { onWakeWord() } }, { w -> main.post { onCommandWord(w) } })
+    private val hideCard = Runnable { if (state != State.RINGING) binding.voiceCard.visibility = View.GONE }
     private var resumed = false
 
     var state: State = State.IDLE
         private set
 
-    val wakeAvailable: Boolean get() = WakeWordEngine.modelsPresent(activity)
-    val wakeStatus: String
-        get() = when {
-            !wakeAvailable -> "models missing"
-            wake.lastError != null -> wake.lastError ?: ""
-            wake.isRunning -> "listening"
-            else -> "off"
-        }
+    val wakeStatus: String get() = if (!VoskEngine.modelBundled(activity)) "model missing" else vosk.status
 
     fun hasMicPermission(): Boolean =
         ContextCompat.checkSelfPermission(activity, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
+    // ---------------- lifecycle ----------------
     fun onResume() {
         resumed = true
         updateMicButton()
-        resumeWake()
+        syncWake()
+        tick()
     }
 
     fun onPause() {
         resumed = false
-        wake.stop()
+        vosk.stop()
         recorder.cancel()
         player.stop()
+        if (state == State.RINGING) stopRinging(silent = true)
         state = State.IDLE
     }
 
     fun onSettingsChanged() {
         updateMicButton()
-        wake.stop()
-        resumeWake()
+        vosk.stop()
+        syncWake()
     }
 
     fun updateMicButton() {
         val show = prefs.voiceEnabled && prefs.serverUrl.isNotBlank()
         binding.micButton.visibility = if (show) View.VISIBLE else View.GONE
-        binding.micButton.alpha = if (wake.isRunning) 0.55f else 0.32f
+        binding.micButton.alpha = if (vosk.isRunning) 0.55f else 0.32f
     }
 
-    private fun resumeWake() {
-        if (!resumed || !prefs.voiceEnabled || !prefs.wakeWordEnabled || state != State.IDLE) return
-        if (!hasMicPermission() || !wakeAvailable) return
-        wake.start()
-        main.postDelayed({ updateMicButton() }, 400)
+    /** Keep the keyword spotter running whenever the mic is not used by the recorder. */
+    private fun syncWake() {
+        val want = resumed && prefs.voiceEnabled && hasMicPermission() && VoskEngine.modelBundled(activity) &&
+            (prefs.wakeWordEnabled || state == State.RINGING) &&
+            state != State.LISTENING
+        if (want) vosk.start() else vosk.stop()
+        main.postDelayed({ updateMicButton() }, 500)
     }
 
-    /** source: "tap", "wave" or "wake" */
+    // ---------------- 1 s tick from MainActivity ----------------
+    fun tick() {
+        val due = keeper.takeDue()
+        if (due.isNotEmpty()) ring(due)
+        val b = keeper.badgeText()
+        if (b == null) binding.timerBadge.visibility = View.GONE
+        else { binding.timerBadge.text = b; binding.timerBadge.visibility = View.VISIBLE }
+    }
+
+    // ---------------- inputs ----------------
+    private fun onWakeWord() {
+        when (state) {
+            State.RINGING -> { stopRinging(); startListening("wake") }
+            State.SPEAKING -> { player.stop(); state = State.IDLE; startListening("wake") }
+            State.IDLE -> startListening("wake")
+            else -> {}
+        }
+    }
+
+    private fun onCommandWord(w: String) {
+        when (state) {
+            State.RINGING -> if (w == "snooze") snoozeRinging() else stopRinging()
+            State.SPEAKING -> if (w == "stop" || w == "cancel") { player.stop(); state = State.IDLE; scheduleHide(1500); syncWake() }
+            else -> {}
+        }
+    }
+
+    /** Hand wave: stops ringing / speech first, otherwise listens. Returns true if it was consumed. */
+    fun onWave(): Boolean {
+        when (state) {
+            State.RINGING -> { stopRinging(); return true }
+            State.SPEAKING -> { player.stop(); state = State.IDLE; scheduleHide(1500); syncWake(); return true }
+            else -> return false
+        }
+    }
+
+    fun onCardTap() {
+        when (state) {
+            State.RINGING -> stopRinging()
+            State.SPEAKING -> { player.stop(); state = State.IDLE; hideNow(); syncWake() }
+            else -> hideNow()
+        }
+    }
+
+    fun onBadgeTap() {
+        if (state == State.RINGING) { stopRinging(); return }
+        val txt = keeper.queryText("")
+        showCard("Timers", "", txt + "\nLong-press to cancel all timers.", hideAfterMs = 6000)
+    }
+
+    fun onBadgeLongPress() {
+        val n = keeper.cancelTimers("")
+        showCard("Timers", "", if (n > 0) "Cancelled $n timer${if (n > 1) "s" else ""}." else "No timers.", hideAfterMs = 3000)
+        tick()
+    }
+
+    /** source: "tap", "wave", "wake" or "followup" */
     fun startListening(source: String) {
         if (!prefs.voiceEnabled || prefs.serverUrl.isBlank()) return
         if (!hasMicPermission()) { onNeedPermission(); return }
+        if (state == State.RINGING) { stopRinging(); return }
         if (state == State.LISTENING || state == State.THINKING) return
         if (state == State.SPEAKING) player.stop()
-        wake.stop()
+        vosk.stop()
         onActivity()
-        binding.micButton.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        val followUp = source == "followup"
+        if (!followUp) binding.micButton.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        if (source == "wake") chirp()
         state = State.LISTENING
-        showCard("Listening…", if (source == "wake") "Go ahead" else "Speak now", "")
-        recorder.record(
-            onLevel = { lvl -> main.post { binding.voiceDot.scaleX = 1f + lvl; binding.voiceDot.scaleY = 1f + lvl } },
-            onDone = { wav, err -> main.post { onRecorded(wav, err) } }
-        )
+        showCard(if (followUp) "Listening… (follow-up)" else "Listening…", if (source == "wake") "Go ahead" else if (followUp) "" else "Speak now", "")
+        main.postDelayed({
+            if (state != State.LISTENING) return@postDelayed
+            recorder.record(
+                noSpeechTimeoutMs = if (followUp) 4000 else 5000,
+                onLevel = { lvl -> main.post { binding.voiceDot.scaleX = 1f + lvl; binding.voiceDot.scaleY = 1f + lvl } },
+                onDone = { wav, err -> main.post { onRecorded(wav, err, followUp) } }
+            )
+        }, if (source == "wake") 180L else 60L)
     }
 
-    private fun onRecorded(wav: ByteArray?, err: String?) {
+    private fun chirp() {
+        try {
+            val tg = ToneGenerator(AudioManager.STREAM_MUSIC, 45)
+            tg.startTone(ToneGenerator.TONE_PROP_ACK, 120)
+            main.postDelayed({ try { tg.release() } catch (_: Exception) {} }, 400)
+        } catch (_: Exception) {}
+    }
+
+    private fun onRecorded(wav: ByteArray?, err: String?, followUp: Boolean) {
         binding.voiceDot.scaleX = 1f; binding.voiceDot.scaleY = 1f
         if (wav == null) {
             state = State.IDLE
-            if (err != null) showCard("Voice", err, "", hideAfterMs = 2500) else hideNow()
-            resumeWake()
+            if (err != null && !followUp) showCard("Voice", err, "", hideAfterMs = 2500) else hideNow()
+            syncWake()
             return
         }
         state = State.THINKING
         showCard("Thinking…", "", "")
-        repository.sendVoiceAsync(wav) { res ->
-            main.post {
-                onActivity()
-                if (res.error != null) {
-                    state = State.IDLE
-                    showCard("Voice offline", res.error, "", hideAfterMs = 4000)
-                    resumeWake()
-                    return@post
-                }
-                if (res.heard.isBlank()) {
-                    state = State.IDLE
-                    showCard("Voice", "Didn't catch that", "", hideAfterMs = 2500)
-                    resumeWake()
-                    return@post
-                }
-                val secs = if (res.totalMs > 0) String.format(java.util.Locale.US, " · %.1fs", res.totalMs / 1000f) else ""
-                showCard("Polaris$secs", "“${res.heard}”", res.reply)
-                speak(res.audioUrl, holdMs = 9000)
+        syncWake()
+        repository.sendVoiceAsync(wav) { res -> main.post { onResult(res) } }
+    }
+
+    /** Morning briefing (first wave after 06:00, or "good morning"). */
+    fun briefing() {
+        if (state != State.IDLE || prefs.serverUrl.isBlank()) return
+        onActivity()
+        state = State.THINKING
+        showCard("Good morning", "", "…")
+        repository.sendTextAsync("good morning") { res -> main.post { onResult(res, showHeard = false) } }
+    }
+
+    private fun onResult(res: VoiceResult, showHeard: Boolean = true) {
+        onActivity()
+        if (state != State.THINKING) return // interrupted (ringing, new wake word)
+        if (res.error != null) {
+            state = State.IDLE
+            showCard("Voice offline", res.error, "", hideAfterMs = 4000)
+            syncWake()
+            return
+        }
+        if (res.heard.isBlank()) {
+            state = State.IDLE
+            showCard("Voice", "Didn't catch that", "", hideAfterMs = 2500)
+            syncWake()
+            return
+        }
+        val actions = try { JSONArray(res.actionsJson) } catch (_: Exception) { JSONArray() }
+        val local = runActions(actions)
+        val reply = local ?: res.reply
+        val secs = if (res.totalMs > 0) String.format(Locale.US, " · %.1fs", res.totalMs / 1000f) else ""
+        val body = if (res.card.isNotBlank()) reply + "\n\n" + res.card else reply
+        showCard("Polaris$secs", if (showHeard) "“${res.heard}”" else "", body)
+        val hold = if (res.card.isNotBlank()) 25_000L else 9000L
+        val wantFollowUp = !res.end && (res.expectFollowup || (prefs.followUp && actions.length() == 0))
+        val next = { if (wantFollowUp && resumed && state == State.IDLE) startListening("followup") }
+        if (local != null) {
+            state = State.SPEAKING
+            repository.sayAsync(local) { url -> main.post { if (state == State.SPEAKING) { state = State.IDLE; speak(url, hold, next) } } }
+        } else {
+            state = State.IDLE
+            speak(res.audioUrl, holdMs = hold, then = next)
+        }
+    }
+
+    /** Runs device actions. Returns a locally made reply if the server left it to the panel. */
+    private fun runActions(arr: JSONArray): String? {
+        var local: String? = null
+        for (i in 0 until arr.length()) {
+            val a = arr.optJSONObject(i) ?: continue
+            val label = a.optString("label", "")
+            when (a.optString("type")) {
+                "timer_add" -> keeper.addTimer(a.optDouble("seconds", 0.0).toLong().coerceAtLeast(1), label)
+                "timer_cancel" -> if (keeper.cancelTimers(label) == 0) local = "There are no timers running."
+                "timer_pause" -> if (keeper.pause(label) == 0) local = "There's no running timer to pause."
+                "timer_resume" -> if (keeper.resume(label) == 0) local = "There's no paused timer."
+                "timer_adjust" -> if (keeper.adjust(a.optDouble("seconds", 0.0).toLong(), label) == 0) local = "There's no timer to change."
+                "timer_query" -> local = keeper.queryText(label)
+                "alarm_set" -> keeper.setAlarm(a.optLong("at"), label, a.optString("repeat", ""))
+                "alarm_cancel" -> if (keeper.cancelAlarms() == 0) local = "There are no alarms set."
+                "reminder" -> keeper.addReminder(a.optLong("at"), a.optString("text", "Reminder."))
+                "show" -> if (a.optString("what") == "transit") onShowTransit()
             }
         }
+        tick()
+        return local
     }
 
     fun playAnnouncement(a: Announcement) {
         if (state != State.IDLE) return
         onActivity()
         showCard("Announcement", "", a.text)
-        if (a.audioUrl != null && prefs.speakReplies) {
-            wake.stop()
-            speak(a.audioUrl, holdMs = 12000)
-        } else {
-            scheduleHide(12000)
-        }
+        if (a.audioUrl != null && prefs.speakReplies) speak(a.audioUrl, holdMs = 12000) else scheduleHide(12000)
     }
 
-    private fun speak(audioUrl: String?, holdMs: Long) {
+    private fun speak(audioUrl: String?, holdMs: Long, then: () -> Unit = {}) {
         if (audioUrl == null || !prefs.speakReplies) {
             state = State.IDLE
             scheduleHide(holdMs)
-            resumeWake()
+            then()
+            if (state == State.IDLE) syncWake()
             return
         }
         state = State.SPEAKING
+        syncWake() // keyword spotter stays on for barge-in ("Polaris" / "stop")
         repository.downloadAudioAsync(audioUrl) { file ->
             main.post {
                 if (file == null || state != State.SPEAKING) {
-                    state = State.IDLE; scheduleHide(holdMs); resumeWake(); return@post
+                    if (state == State.SPEAKING) state = State.IDLE
+                    scheduleHide(holdMs); then()
+                    if (state == State.IDLE) syncWake()
+                    return@post
                 }
                 player.play(file) {
                     main.post {
-                        if (state == State.SPEAKING) state = State.IDLE
-                        scheduleHide(4000)
-                        resumeWake()
+                        if (state == State.SPEAKING) {
+                            state = State.IDLE
+                            scheduleHide(holdMs.coerceAtMost(8000L))
+                            then()
+                        }
+                        if (state == State.IDLE) syncWake()
                     }
                 }
             }
         }
     }
 
+    // ---------------- ringing ----------------
+    private val ringing = mutableListOf<TimeKeeper.Item>()
+    private var ringStarted = 0L
+    private var ringCycle = 0
+    private var ringAudio: java.io.File? = null
+    private var tone: ToneGenerator? = null
+
+    private val ringStep = object : Runnable {
+        override fun run() {
+            if (state != State.RINGING || ringing.isEmpty()) return
+            val onlyReminders = ringing.all { it.kind == TimeKeeper.Kind.REMINDER }
+            val maxMs = if (onlyReminders) 60_000L else if (ringing.any { it.kind == TimeKeeper.Kind.ALARM }) 10 * 60_000L else 5 * 60_000L
+            if (System.currentTimeMillis() - ringStarted > maxMs) { stopRinging(); return }
+            ringCycle++
+            val speakNow = ringAudio != null && prefs.speakReplies && (ringCycle == 2 || ringCycle % 4 == 0)
+            if (speakNow && !(onlyReminders && ringCycle > 8)) {
+                player.play(ringAudio!!) { }
+                main.postDelayed(this, 5000L)
+                return
+            }
+            if (!onlyReminders || ringCycle <= 1) beep(if (onlyReminders) ToneGenerator.TONE_PROP_PROMPT else ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD)
+            main.postDelayed(this, if (onlyReminders) 5000L else 2200L)
+        }
+    }
+
+    private fun beep(kind: Int) {
+        try {
+            if (tone == null) tone = ToneGenerator(AudioManager.STREAM_ALARM, 95)
+            tone?.startTone(kind, 900)
+        } catch (_: Exception) {}
+    }
+
+    private fun ring(items: List<TimeKeeper.Item>) {
+        onActivity()
+        if (state == State.LISTENING) recorder.cancel()
+        if (state == State.SPEAKING) player.stop()
+        val wasRinging = state == State.RINGING
+        ringing.addAll(items)
+        state = State.RINGING
+        val first = ringing.first()
+        val title = when (first.kind) {
+            TimeKeeper.Kind.TIMER -> "⏱ " + if (first.label.isBlank()) "Timer done" else "${first.label.replaceFirstChar { it.uppercase() }} timer done"
+            TimeKeeper.Kind.ALARM -> "⏰ ${first.label} · ${TimeKeeper.hm(first.endAt)}"
+            TimeKeeper.Kind.REMINDER -> "🔔 Reminder"
+        }
+        val text = ringing.joinToString("\n") { it.text }
+        showCard(title, "Tap, wave or say “stop”" + if (first.kind != TimeKeeper.Kind.REMINDER) " · “snooze”" else "", text)
+        if (!wasRinging) {
+            ringStarted = System.currentTimeMillis(); ringCycle = 0; ringAudio = null
+            main.removeCallbacks(ringStep); main.post(ringStep)
+        }
+        syncWake()
+        repository.sayAsync(text.replace("\n", ". ")) { url ->
+            if (url != null) repository.downloadAudioNamedAsync(url, "cur") { f -> main.post { if (state == State.RINGING) ringAudio = f } }
+        }
+    }
+
+    private fun stopRinging(silent: Boolean = false) {
+        main.removeCallbacks(ringStep)
+        player.stop()
+        try { tone?.stopTone(); tone?.release() } catch (_: Exception) {}
+        tone = null
+        ringing.clear(); ringAudio = null
+        if (state == State.RINGING) state = State.IDLE
+        if (!silent) { showCard("Stopped", "", "", hideAfterMs = 1200); syncWake() }
+        tick()
+    }
+
+    private fun snoozeRinging() {
+        val items = ringing.filter { it.kind != TimeKeeper.Kind.REMINDER }.toList()
+        items.forEach { keeper.snooze(it) }
+        stopRinging(silent = true)
+        showCard("Snoozed", "", "9 more minutes.", hideAfterMs = 2500)
+        syncWake()
+        tick()
+    }
+
+    // ---------------- card ----------------
     private fun showCard(title: String, heard: String, reply: String, hideAfterMs: Long = 0) {
         main.removeCallbacks(hideCard)
         binding.voiceStatus.text = title

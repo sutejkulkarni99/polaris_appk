@@ -41,3 +41,11 @@ A clean, modular native Android panel designed for always-on phones and older ta
 - Voice: mic button, hand wave over the proximity sensor, optional hands-free wake word ("Hey Jarvis", openWakeWord, on-device). Audio goes only to your Polaris (`POST /api/panel/voice`), which runs Whisper → Home Assistant/Ollama → Piper.
 - Spoken announcements (`announce` in the summary), scene/action buttons in Smart home, device ID + coarse location (weather/city follow the panel), telemetry with device_id, remote reload (`reload_token`).
 - Wake-word models live in `app/src/main/assets/oww/` (melspectrogram, embedding_model, wakeword). Model licence: openWakeWord pre-trained models are CC BY-NC-SA 4.0 (non-commercial use).
+
+## v2.2.0 (Dec 2026)
+- **Wake word "Polaris"** (also "hey / hello / ok / okay Polaris"), fully on the phone with Vosk (small English model, fetched by CI into `assets/vosk-model`, not committed). Openwakeword / "Hey Jarvis" removed.
+- **Timers, alarms, reminders run on the panel** (`voice/TimeKeeper.kt`): labels, pause/resume, add time, "how long left", repeating alarms (daily / weekdays), saved across restarts, backed by the Android alarm clock. They ring until you **tap, wave or say "stop"** ("snooze" = 9 min). Polaris only parses the sentence (no LLM).
+- **Barge-in:** say "Polaris" (or "stop") while a reply is playing.
+- **Departures board** (`ui/TransitBoard.kt`): 3rd screen in the rotation during a time window (default 06–10, Settings), live departures for the 3 nearest stops of different kinds within 1.5 km + the main station, with walk time; unreachable ones greyed out. Long-press the mic to show it any time. Data: Transitous (transitous.org/sources).
+- **Morning briefing** on the first hand wave after 06:00 (time, weather, next train, server issues).
+- Fine location (rounded to ~10 m), sent only to Polaris.

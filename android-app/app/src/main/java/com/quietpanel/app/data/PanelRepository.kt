@@ -192,6 +192,25 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
     }
 
     /** Sends a 16 kHz mono 16-bit WAV to Polaris; Polaris runs Whisper -> HA/Ollama -> Piper. */
+    private fun parseVoice(resp: okhttp3.Response): VoiceResult {
+        val txt = resp.body?.string().orEmpty()
+        val o = try { JSONObject(txt) } catch (_: Exception) { JSONObject() }
+        if (!resp.isSuccessful) return VoiceResult("", "", null, "", 0, o.optString("error", "HTTP ${resp.code}"))
+        val ms = o.optJSONObject("ms")
+        return VoiceResult(
+            heard = o.optString("heard", ""),
+            reply = o.optString("reply", ""),
+            audioUrl = if (o.isNull("audio_url")) null else o.optString("audio_url", "").ifBlank { null },
+            handledBy = o.optString("handled_by", ""),
+            totalMs = ms?.optInt("total", 0) ?: 0,
+            error = null,
+            end = o.optBoolean("end", false),
+            expectFollowup = o.optBoolean("expect_followup", false),
+            actionsJson = o.optJSONArray("actions")?.toString() ?: "[]",
+            card = if (o.isNull("card")) "" else o.optString("card", "")
+        )
+    }
+
     fun sendVoiceAsync(wav: ByteArray, callback: (VoiceResult) -> Unit) {
         val baseUrl = normalizeUrl(prefs.serverUrl)
         if (baseUrl.isEmpty()) {
@@ -204,32 +223,74 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
                     .url("$baseUrl/api/panel/voice?device_id=" + enc(prefs.deviceId))
                     .post(body)
                     .build()
-                slowClient.newCall(req).execute().use { resp ->
-                    val txt = resp.body?.string().orEmpty()
-                    val o = try { JSONObject(txt) } catch (_: Exception) { JSONObject() }
-                    if (!resp.isSuccessful) {
-                        callback(VoiceResult("", "", null, "", 0, o.optString("error", "HTTP ${resp.code}")))
-                        return@execute
-                    }
-                    val ms = o.optJSONObject("ms")
-                    callback(
-                        VoiceResult(
-                            heard = o.optString("heard", ""),
-                            reply = o.optString("reply", ""),
-                            audioUrl = if (o.isNull("audio_url")) null else o.optString("audio_url", "").ifBlank { null },
-                            handledBy = o.optString("handled_by", ""),
-                            totalMs = ms?.optInt("total", 0) ?: 0,
-                            error = null
-                        )
-                    )
-                }
+                slowClient.newCall(req).execute().use { resp -> callback(parseVoice(resp)) }
             } catch (e: Exception) {
                 callback(VoiceResult("", "", null, "", 0, e.message ?: "Voice request failed"))
             }
         }
     }
 
-    /** Downloads a reply/announcement audio file (relative /api/... path) to cache; returns the file or null. */
+    /** Same pipeline as voice, but with text (used for the morning briefing). */
+    fun sendTextAsync(text: String, callback: (VoiceResult) -> Unit) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        if (baseUrl.isEmpty()) { callback(VoiceResult("", "", null, "", 0, "Polaris not configured")); return }
+        voiceExecutor.execute {
+            try {
+                val url = "$baseUrl/api/panel/voice/text?speak=1&q=" + enc(text) + "&device_id=" + enc(prefs.deviceId)
+                slowClient.newCall(Request.Builder().url(url).build()).execute().use { resp -> callback(parseVoice(resp)) }
+            } catch (e: Exception) {
+                callback(VoiceResult("", "", null, "", 0, e.message ?: "Request failed"))
+            }
+        }
+    }
+
+    /** Polaris TTS for a short local text -> audio path (or null). */
+    fun sayAsync(text: String, callback: (String?) -> Unit) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        if (baseUrl.isEmpty() || text.isBlank()) { callback(null); return }
+        voiceExecutor.execute {
+            try {
+                val url = "$baseUrl/api/panel/say?text=" + enc(text) + "&device_id=" + enc(prefs.deviceId)
+                slowClient.newCall(Request.Builder().url(url).build()).execute().use { resp ->
+                    val o = try { JSONObject(resp.body?.string().orEmpty()) } catch (_: Exception) { JSONObject() }
+                    callback(if (resp.isSuccessful && !o.isNull("audio_url")) o.optString("audio_url", "").ifBlank { null } else null)
+                }
+            } catch (_: Exception) { callback(null) }
+        }
+    }
+
+    /** Live departures for the stops near this panel. */
+    fun fetchTransitAsync(callback: (JSONObject?) -> Unit) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        if (baseUrl.isEmpty()) { callback(null); return }
+        ioExecutor.execute {
+            try {
+                val url = "$baseUrl/api/panel/transit" + summaryQuery()
+                slowClient.newCall(Request.Builder().url(url).build()).execute().use { resp ->
+                    val o = try { JSONObject(resp.body?.string().orEmpty()) } catch (_: Exception) { null }
+                    callback(if (resp.isSuccessful) o else null)
+                }
+            } catch (_: Exception) { callback(null) }
+        }
+    }
+
+    /** Download a server audio file to a stable cache name (for ringing; not cleaned up by replies). */
+    fun downloadAudioNamedAsync(path: String, name: String, callback: (File?) -> Unit) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        if (baseUrl.isEmpty()) { callback(null); return }
+        voiceExecutor.execute {
+            try {
+                val url = if (path.startsWith("http")) path else "$baseUrl$path"
+                slowClient.newCall(Request.Builder().url(url).build()).execute().use { resp ->
+                    if (!resp.isSuccessful) { callback(null); return@execute }
+                    val f = File(cacheDir, "ring_$name.mp3")
+                    f.writeBytes(resp.body?.bytes() ?: ByteArray(0))
+                    callback(if (f.length() > 0) f else null)
+                }
+            } catch (_: Exception) { callback(null) }
+        }
+    }
+
     fun downloadAudioAsync(path: String, callback: (File?) -> Unit) {
         val baseUrl = normalizeUrl(prefs.serverUrl)
         if (baseUrl.isEmpty()) { callback(null); return }

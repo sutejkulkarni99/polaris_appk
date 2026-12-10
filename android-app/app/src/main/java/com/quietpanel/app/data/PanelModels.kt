@@ -33,7 +33,13 @@ data class VoiceResult(
     val audioUrl: String?,
     val handledBy: String,
     val totalMs: Int,
-    val error: String?
+    val error: String?,
+    val end: Boolean = false,
+    val expectFollowup: Boolean = false,
+    /** JSON array text of device actions from Polaris (timer_add, alarm_set, reminder, show, ...) */
+    val actionsJson: String = "[]",
+    /** Extra lines for the card (departure options, shopping list) */
+    val card: String = ""
 )
 
 data class WeatherData(

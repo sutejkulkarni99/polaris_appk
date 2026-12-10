@@ -17,3 +17,7 @@
 *.aab
 *.ap_
 *.dex
+
+# v2.2: models are fetched at build time, never committed
+app/src/main/assets/oww/
+app/src/main/assets/vosk-model/
