@@ -1,2 +1,0 @@
-openWakeWord models (melspectrogram, embedding_model, hey_jarvis -> wakeword) from https://github.com/dscripka/openWakeWord v0.5.1
-Licence: CC BY-NC-SA 4.0 (non-commercial use).
