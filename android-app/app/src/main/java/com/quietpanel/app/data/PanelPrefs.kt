@@ -103,8 +103,13 @@ class PanelPrefs(context: Context) {
 
     // Vosk wake confidence: 0.3 (sensitive) .. 0.9 (strict)
     var wakeThreshold: Float
-        get() = prefs.getFloat("wake_conf", 0.6f).coerceIn(0.2f, 0.9f)
-        set(v) = prefs.edit().putFloat("wake_conf", v.coerceIn(0.2f, 0.9f)).apply()
+        get() = prefs.getFloat("wake_conf2", 0.85f).coerceIn(0.2f, 0.9f)
+        set(v) = prefs.edit().putFloat("wake_conf2", v.coerceIn(0.2f, 0.9f)).apply()
+
+    /** true = only "hey / hello / ok Polaris" wakes the panel (far fewer false wakes); false = plain "Polaris" too */
+    var wakeNeedsLead: Boolean
+        get() = prefs.getBoolean("wake_needs_lead", true)
+        set(v) = prefs.edit().putBoolean("wake_needs_lead", v).apply()
 
     var proximityWave: Boolean
         get() = prefs.getBoolean("proximity_wave", true)

@@ -106,13 +106,14 @@ class SettingsDialog(
         row.addView(editDevice); row.addView(editWake)
         v2.addView(row)
         val swVoice = sw("Voice: mic button + hand wave", prefs.voiceEnabled)
-        val swWake = sw("Hands-free: say \"Polaris\" / \"Hey Polaris\" ($wakeStatus)", prefs.wakeWordEnabled)
+        val swWake = sw("Hands-free wake word ($wakeStatus)", prefs.wakeWordEnabled)
+        val swLead = sw("Strict: only \"Hey / Hello / OK Polaris\" (fewer false wakes)", prefs.wakeNeedsLead)
         val swSpeak = sw("Speak replies & announcements", prefs.speakReplies)
         val swWave = sw("Hand wave over proximity sensor starts listening", prefs.proximityWave)
         val swLoc = sw("Use location (position from setup) for weather, city & departures", prefs.useLocation)
-        val swFollow = sw("Follow-up: keep listening briefly after a reply", prefs.followUp)
+        val swFollow = sw("Follow-up: listen again when Polaris asks a question", prefs.followUp)
         val swBrief = sw("Morning briefing on the first wave after 06:00", prefs.morningBriefing)
-        listOf(swVoice, swWake, swSpeak, swFollow, swWave, swBrief, swLoc).forEach { v2.addView(it) }
+        listOf(swVoice, swWake, swLead, swSpeak, swFollow, swWave, swBrief, swLoc).forEach { v2.addView(it) }
 
         v2.addView(label("Departures screen in the rotation (hours, 0–24). Same value = off, 0 and 24 = all day"))
         val trow = LinearLayout(context).apply {
@@ -168,7 +169,7 @@ class SettingsDialog(
             val tempVal = b.editOverheatC.text.toString().toIntOrNull() ?: 39
             prefs.overheatTempC = tempVal.coerceIn(32, 50)
             prefs.deviceId = editDevice.text.toString()
-            prefs.wakeThreshold = editWake.text.toString().toFloatOrNull() ?: 0.6f
+            prefs.wakeThreshold = editWake.text.toString().toFloatOrNull() ?: 0.85f
             prefs.transitStartHour = editTStart.text.toString().toIntOrNull() ?: 6
             prefs.transitEndHour = editTEnd.text.toString().toIntOrNull() ?: 10
             prefs.transitDurSec = editTDur.text.toString().toIntOrNull() ?: 20
@@ -180,6 +181,7 @@ class SettingsDialog(
             }
             prefs.voiceEnabled = swVoice.isChecked
             prefs.wakeWordEnabled = swWake.isChecked
+            prefs.wakeNeedsLead = swLead.isChecked
             prefs.speakReplies = swSpeak.isChecked
             prefs.proximityWave = swWave.isChecked
             prefs.useLocation = swLoc.isChecked

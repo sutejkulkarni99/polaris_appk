@@ -40,7 +40,11 @@ class VoiceController(
     private val recorder = VoiceRecorder()
     private val player = VoicePlayer(activity)
     val keeper = TimeKeeper(activity, prefs)
-    private val vosk = VoskEngine(activity, { prefs.wakeThreshold }, { main.post { onWakeWord() } }, { w -> main.post { onCommandWord(w) } })
+    private val audio = activity.getSystemService(android.content.Context.AUDIO_SERVICE) as AudioManager
+    /** true while a phone / VoIP call uses the audio (then the panel never listens) */
+    private val inCall: Boolean get() = try { audio.mode == AudioManager.MODE_IN_CALL || audio.mode == AudioManager.MODE_IN_COMMUNICATION || audio.mode == AudioManager.MODE_RINGTONE } catch (_: Exception) { false }
+    private var wasInCall = false
+    private val vosk = VoskEngine(activity, { prefs.wakeThreshold }, { prefs.wakeNeedsLead }, { main.post { onWakeWord() } }, { w -> main.post { onCommandWord(w) } })
     private val local = LocalSpeech(activity)
     private var localSttBroken = false
     private val useLocalStt: Boolean get() = prefs.profile == "local" && !localSttBroken && local.sttAvailable
@@ -97,7 +101,7 @@ class VoiceController(
 
     /** Keep the keyword spotter running whenever the mic is not used by the recorder. */
     private fun syncWake() {
-        val want = resumed && prefs.voiceEnabled && hasMicPermission() && VoskEngine.modelBundled(activity) &&
+        val want = resumed && !inCall && prefs.voiceEnabled && hasMicPermission() && VoskEngine.modelBundled(activity) &&
             (prefs.wakeWordEnabled || state == State.RINGING) &&
             state != State.LISTENING
         if (want) vosk.start() else vosk.stop()
@@ -106,6 +110,11 @@ class VoiceController(
 
     // ---------------- 1 s tick from MainActivity ----------------
     fun tick() {
+        val call = inCall
+        if (call != wasInCall) {
+            wasInCall = call
+            if (call) { if (state == State.LISTENING) { recorder.cancel(); local.cancelListen(); state = State.IDLE; hideNow() }; vosk.stop() } else syncWake()
+        }
         val due = keeper.takeDue()
         if (due.isNotEmpty()) ring(due)
         val b = keeper.badgeText()
@@ -126,7 +135,7 @@ class VoiceController(
     private fun onCommandWord(w: String) {
         when (state) {
             State.RINGING -> if (w == "snooze") snoozeRinging() else stopRinging()
-            State.SPEAKING -> if (w == "stop" || w == "cancel") { stopVoiceOut(); state = State.IDLE; scheduleHide(1500); syncWake() }
+            State.SPEAKING -> {} // only "Polaris" interrupts speech (its own voice could say "stop")
             else -> {}
         }
     }
@@ -165,6 +174,7 @@ class VoiceController(
         if (!prefs.voiceEnabled || prefs.serverUrl.isBlank()) return
         if (!hasMicPermission()) { onNeedPermission(); return }
         if (state == State.RINGING) { stopRinging(); return }
+        if (inCall) { showCard("Voice", "Paused during a call", "", hideAfterMs = 2000); return }
         if (state == State.LISTENING || state == State.THINKING) return
         if (state == State.SPEAKING) stopVoiceOut()
         vosk.stop()
@@ -287,7 +297,7 @@ class VoiceController(
         val body = if (res.card.isNotBlank()) reply + "\n\n" + res.card else reply
         showCard("Polaris$secs", if (showHeard) "“${res.heard}”" else "", body)
         val hold = if (res.card.isNotBlank()) 25_000L else 9000L
-        val wantFollowUp = !res.end && (res.expectFollowup || (prefs.followUp && actions.length() == 0))
+        val wantFollowUp = prefs.followUp && !res.end && res.expectFollowup
         val next = { if (wantFollowUp && resumed && state == State.IDLE) startListening("followup") }
         if (localReply != null) {
             sayLocal(localReply, hold, next)

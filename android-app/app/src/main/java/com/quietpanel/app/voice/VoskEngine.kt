@@ -21,6 +21,7 @@ import java.util.concurrent.Executors
 class VoskEngine(
     private val context: Context,
     private val minConf: () -> Float,
+    private val needLead: () -> Boolean,
     private val onWake: () -> Unit,
     private val onCommand: (String) -> Unit
 ) {
@@ -44,6 +45,7 @@ class VoskEngine(
 
     @Volatile var lastError: String? = null
         private set
+    private var lastFire = 0L
     @Volatile var lastHeard: String = ""
         private set
 
@@ -134,9 +136,14 @@ class VoskEngine(
         if (text.isBlank()) return
         val arr = o.optJSONArray("result")
         val words = mutableListOf<Pair<String, Double>>()
+        var t0 = -1.0; var t1 = -1.0
         if (arr != null) for (i in 0 until arr.length()) {
             val w = arr.optJSONObject(i) ?: continue
             words.add(w.optString("word", "") to w.optDouble("conf", 1.0))
+            if (w.optString("word") != "[unk]") {
+                if (t0 < 0) t0 = w.optDouble("start", 0.0)
+                t1 = w.optDouble("end", 0.0)
+            }
         } else text.split(" ").forEach { words.add(it to 1.0) }
         lastHeard = text
         // merge "polar" + "is" -> "polaris"
@@ -149,16 +156,19 @@ class VoskEngine(
         }
         val real = words.filter { it.first != "[unk]" }
         if (real.isEmpty()) return
-        // Ignore when the phrase is buried in other speech (lots of [unk] around it)
-        if (words.size - real.size > 2) return
+        // Ignore when the phrase is buried in other speech: any unknown words around it, or a long segment
+        if (words.size - real.size > 0) return
+        if (t0 >= 0 && t1 - t0 > 1.6) return
+        if (System.currentTimeMillis() - lastFire < 3000) return
         val conf = minConf().toDouble()
         val last = real.last()
         if (last.first == "polaris") {
             val lead = real.dropLast(1)
-            if (lead.size <= 1 && lead.all { it.first in LEADS } && last.second >= conf) onWake()
+            val leadOk = if (needLead()) lead.size == 1 && lead[0].first in LEADS else lead.size <= 1 && lead.all { it.first in LEADS }
+            if (leadOk && real.all { it.second >= conf }) { lastFire = System.currentTimeMillis(); onWake() }
             return
         }
-        if (real.size == 1 && last.first in setOf("stop", "cancel", "snooze") && last.second >= conf * 0.8) onCommand(last.first)
+        if (real.size == 1 && last.first in setOf("stop", "cancel", "snooze") && last.second >= conf * 0.9) { lastFire = System.currentTimeMillis(); onCommand(last.first) }
     }
 
     private val listener = object : RecognitionListener {

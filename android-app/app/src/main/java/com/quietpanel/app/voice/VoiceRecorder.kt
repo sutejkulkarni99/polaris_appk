@@ -66,11 +66,11 @@ class VoiceRecorder {
                     pcm.write(bb.array(), 0, n * 2)
                     val rms = sqrt(sum / n)
                     onLevel((rms / 3000.0).coerceIn(0.0, 1.0).toFloat())
-                    val threshold = max(noise * 2.6, 420.0)
+                    val threshold = max(noise * 3.2, 650.0)
                     if (rms > threshold) {
                         speechChunks++
                         silentChunks = 0
-                        if (speechChunks >= 3) started = true
+                        if (speechChunks >= 6) started = true
                     } else {
                         speechChunks = 0
                         noise = noise * 0.97 + rms * 0.03
