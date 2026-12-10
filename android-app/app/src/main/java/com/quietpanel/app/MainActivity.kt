@@ -34,6 +34,7 @@ import com.quietpanel.app.ui.SceneGestures
 import com.quietpanel.app.ui.SettingsDialog
 import com.quietpanel.app.ui.SmartHomeDialog
 import com.quietpanel.app.ui.TransitBoard
+import com.quietpanel.app.ui.SetupDialog
 import org.json.JSONObject
 import java.util.Calendar
 import java.util.Date
