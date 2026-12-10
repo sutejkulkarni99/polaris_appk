@@ -13,6 +13,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import com.quietpanel.app.R
+import com.quietpanel.app.data.PanelAction
 import com.quietpanel.app.data.PanelRepository
 import com.quietpanel.app.data.SmartDevice
 import com.quietpanel.app.databinding.DialogSmartHomeBinding
@@ -25,7 +26,7 @@ class SmartHomeDialog(
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    fun show(devices: List<SmartDevice>) {
+    fun show(devices: List<SmartDevice>, actions: List<PanelAction> = emptyList()) {
         val b = DialogSmartHomeBinding.inflate(LayoutInflater.from(context))
         val dialog = Dialog(context, R.style.Theme_QuietPanel_Dialog).apply {
             setContentView(b.root)
@@ -93,6 +94,41 @@ class SmartHomeDialog(
 
             b.homeDevicesContainer.addView(card)
         }
+
+        // v2: scene / action buttons from Polaris (config "actions")
+        if (actions.isNotEmpty()) {
+            val parent = b.homeDevicesContainer.parent as LinearLayout
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = (10 * density).toInt()
+                }
+            }
+            actions.take(5).forEachIndexed { i, a ->
+                val pill = TextView(context).apply {
+                    text = if (a.icon.isNotBlank()) "${a.icon}  ${a.name}" else a.name
+                    textSize = 12.5f
+                    gravity = Gravity.CENTER
+                    maxLines = 1
+                    setTextColor(ContextCompat.getColor(context, R.color.fg_soft))
+                    setBackgroundResource(R.drawable.bg_pill)
+                    layoutParams = LinearLayout.LayoutParams(0, (40 * density).toInt(), 1f).apply {
+                        if (i < actions.size - 1 && i < 4) marginEnd = (8 * density).toInt()
+                    }
+                    setOnClickListener {
+                        performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                        repository.runActionAsync(a.id) { ok, err ->
+                            mainHandler.post {
+                                Toast.makeText(context, if (ok) "${a.name} ✓" else (err ?: "Failed"), Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                }
+                row.addView(pill)
+            }
+            parent.addView(row, parent.indexOfChild(b.homeDevicesContainer) + 1)
+        }
+        if (devices.any { it.interactive }) b.txtHomeNote.visibility = android.view.View.GONE
 
         b.btnHomeBack.setOnClickListener {
             dialog.dismiss()

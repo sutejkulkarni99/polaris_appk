@@ -36,3 +36,8 @@ A clean, modular native Android panel designed for always-on phones and older ta
   - `ClockWeatherController.kt` — Proportional layouts, `550ms` cross-slide animations, OLED drift
   - `ControlsDialog.kt`, `SettingsDialog.kt`, `SmartHomeDialog.kt` — Pull-down Controls, Tailscale setup, Smart Home
 - `app/src/main/java/com/quietpanel/app/MainActivity.kt` & `BootReceiver.kt`
+
+## v2.0.0 (Dec 2026)
+- Voice: mic button, hand wave over the proximity sensor, optional hands-free wake word ("Hey Jarvis", openWakeWord, on-device). Audio goes only to your Polaris (`POST /api/panel/voice`), which runs Whisper → Home Assistant/Ollama → Piper.
+- Spoken announcements (`announce` in the summary), scene/action buttons in Smart home, device ID + coarse location (weather/city follow the panel), telemetry with device_id, remote reload (`reload_token`).
+- Wake-word models live in `app/src/main/assets/oww/` (melspectrogram, embedding_model, wakeword). Model licence: openWakeWord pre-trained models are CC BY-NC-SA 4.0 (non-commercial use).

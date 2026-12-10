@@ -11,8 +11,18 @@ android {
         applicationId = "com.quietpanel.app"
         minSdk = 21
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "2.0.0"
+    }
+
+    // Fixed debug key in the repo so every CI build can update the installed app (no uninstall needed)
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
     }
 
     buildTypes {
@@ -44,4 +54,6 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.constraintlayout:constraintlayout:2.1.4")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // v2.1 on-device wake word (openWakeWord models in assets/oww)
+    implementation("org.tensorflow:tensorflow-lite:2.14.0")
 }

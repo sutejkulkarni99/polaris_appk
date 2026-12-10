@@ -75,4 +75,46 @@ class PanelPrefs(context: Context) {
     var cachedPolarisTs: Long
         get() = prefs.getLong("cached_polaris_ts", 0L)
         set(v) = prefs.edit().putLong("cached_polaris_ts", v).apply()
+
+    // ---- v2: identity, location, voice, wake word ----
+    var deviceId: String
+        get() = (prefs.getString("device_id", "") ?: "").ifBlank { "panel" }
+        set(v) = prefs.edit().putString("device_id", v.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "").take(32)).apply()
+
+    var useLocation: Boolean
+        get() = prefs.getBoolean("use_location", true)
+        set(v) = prefs.edit().putBoolean("use_location", v).apply()
+
+    var lastLat: String
+        get() = prefs.getString("last_lat", "") ?: ""
+        set(v) = prefs.edit().putString("last_lat", v).apply()
+
+    var lastLon: String
+        get() = prefs.getString("last_lon", "") ?: ""
+        set(v) = prefs.edit().putString("last_lon", v).apply()
+
+    var voiceEnabled: Boolean
+        get() = prefs.getBoolean("voice_enabled", true)
+        set(v) = prefs.edit().putBoolean("voice_enabled", v).apply()
+
+    var wakeWordEnabled: Boolean
+        get() = prefs.getBoolean("wake_word_enabled", false)
+        set(v) = prefs.edit().putBoolean("wake_word_enabled", v).apply()
+
+    // 0.3 (sensitive) .. 0.8 (strict)
+    var wakeThreshold: Float
+        get() = prefs.getFloat("wake_threshold", 0.5f).coerceIn(0.2f, 0.9f)
+        set(v) = prefs.edit().putFloat("wake_threshold", v.coerceIn(0.2f, 0.9f)).apply()
+
+    var proximityWave: Boolean
+        get() = prefs.getBoolean("proximity_wave", true)
+        set(v) = prefs.edit().putBoolean("proximity_wave", v).apply()
+
+    var speakReplies: Boolean
+        get() = prefs.getBoolean("speak_replies", true)
+        set(v) = prefs.edit().putBoolean("speak_replies", v).apply()
+
+    var lastReloadToken: String
+        get() = prefs.getString("last_reload_token", "") ?: ""
+        set(v) = prefs.edit().putString("last_reload_token", v).apply()
 }

@@ -1,7 +1,14 @@
 package com.quietpanel.app
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import com.quietpanel.app.voice.LocationHelper
+import com.quietpanel.app.voice.ProximityWave
+import com.quietpanel.app.voice.VoiceController
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -44,6 +51,14 @@ class MainActivity : AppCompatActivity() {
     private var slideshowActive: Boolean = false
     private var lastTelemetryMs: Long = 0L
     private var isDialogOpen: Boolean = false
+
+    // v2
+    private lateinit var voice: VoiceController
+    private lateinit var location: LocationHelper
+    private lateinit var proximity: ProximityWave
+    private var lastAnnounceId: String = ""
+    private var lastLocationMs: Long = 0L
+    private var permissionsAsked = false
 
     private val tickRunnable = object : Runnable {
         override fun run() {
@@ -124,12 +139,15 @@ class MainActivity : AppCompatActivity() {
                         isDialogOpen = false
                         refreshSummary()
                     }
-                ).show(currentSummary?.smartDevices.orEmpty())
+                ).show(currentSummary?.smartDevices.orEmpty(), currentSummary?.actions.orEmpty())
             },
             onOpenSettings = {
                 isDialogOpen = true
-                SettingsDialog(this, prefs, repository) {
+                SettingsDialog(this, prefs, repository, wakeStatus = voice.wakeStatus) {
                     isDialogOpen = false
+                    voice.onSettingsChanged()
+                    ensurePermissions(force = true)
+                    location.refresh()
                     refreshSummary()
                 }.show()
             },
@@ -167,6 +185,26 @@ class MainActivity : AppCompatActivity() {
         }
         binding.slideshowTouchScrim.setOnClickListener { hideSlideshow() }
 
+        location = LocationHelper(this, prefs)
+        voice = VoiceController(
+            activity = this,
+            binding = binding,
+            prefs = prefs,
+            repository = repository,
+            onActivity = {
+                lastTouchMs = System.currentTimeMillis()
+                if (slideshowActive) hideSlideshow()
+            },
+            onNeedPermission = { ensurePermissions(force = true) }
+        )
+        proximity = ProximityWave(this) {
+            lastTouchMs = System.currentTimeMillis()
+            if (slideshowActive) hideSlideshow()
+            if (prefs.voiceEnabled) voice.startListening("wave")
+        }
+        binding.micButton.setOnClickListener { voice.startListening("tap") }
+        binding.voiceCard.setOnClickListener { binding.voiceCard.visibility = View.GONE }
+
         applyOrientation()
         repository.loadCachedPolaris()?.let {
             currentSummary = it
@@ -185,10 +223,15 @@ class MainActivity : AppCompatActivity() {
         mainHandler.post(tickRunnable)
         mainHandler.post(refreshRunnable)
         mainHandler.postDelayed(driftRunnable, 900_000L)
+        ensurePermissions(force = false)
+        voice.onResume()
+        if (prefs.proximityWave && prefs.voiceEnabled) proximity.start()
     }
 
     override fun onPause() {
         super.onPause()
+        voice.onPause()
+        proximity.stop()
         brightnessController.stop()
         batteryMonitor.stop()
         mainHandler.removeCallbacks(tickRunnable)
@@ -244,13 +287,59 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun ensurePermissions(force: Boolean) {
+        if (permissionsAsked && !force) return
+        val wanted = mutableListOf<String>()
+        if (prefs.voiceEnabled && ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            wanted.add(Manifest.permission.RECORD_AUDIO)
+        }
+        if (prefs.useLocation && ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            wanted.add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
+        permissionsAsked = true
+        if (wanted.isNotEmpty()) ActivityCompat.requestPermissions(this, wanted.toTypedArray(), 42)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 42) {
+            location.refresh()
+            voice.onSettingsChanged()
+            mainHandler.postDelayed({ refreshSummary() }, 1500L)
+        }
+    }
+
+    private fun handleV2(sum: PanelSummary) {
+        // remote reload: Polaris changes reload_token -> panel restarts its UI once
+        if (sum.reloadToken.isNotBlank()) {
+            val last = prefs.lastReloadToken
+            prefs.lastReloadToken = sum.reloadToken
+            if (last.isNotBlank() && last != sum.reloadToken) {
+                mainHandler.postDelayed({ recreate() }, 500L)
+                return
+            }
+        }
+        val ann = sum.announce
+        if (ann != null && ann.id != lastAnnounceId) {
+            lastAnnounceId = ann.id
+            if (slideshowActive) hideSlideshow()
+            voice.playAnnouncement(ann)
+        }
+        voice.updateMicButton()
+    }
+
     private fun refreshSummary() {
+        if (System.currentTimeMillis() - lastLocationMs > 30 * 60_000L) {
+            lastLocationMs = System.currentTimeMillis()
+            location.refresh()
+        }
         repository.fetchSummaryAsync { outcome ->
             mainHandler.post {
                 outcome.summary?.let { sum ->
                     currentSummary = sum
                     brightnessController.updateHubLux(sum.hubLux)
                     uiController.bindSummary(sum)
+                    if (sum.source == DataSource.POLARIS) handleV2(sum)
                 }
                 updateTopBadges(outcome.errorMessage)
             }

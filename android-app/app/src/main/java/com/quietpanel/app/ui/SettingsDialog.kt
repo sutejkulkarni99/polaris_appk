@@ -8,6 +8,12 @@ import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.WindowManager
+import android.text.InputType
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
 import com.quietpanel.app.R
 import com.quietpanel.app.data.PanelPrefs
@@ -18,8 +24,37 @@ class SettingsDialog(
     private val context: Context,
     private val prefs: PanelPrefs,
     private val repository: PanelRepository,
+    private val wakeStatus: String = "",
     private val onSaved: () -> Unit
 ) {
+    private fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).toInt()
+
+    private fun sw(label: String, checked: Boolean): SwitchCompat = SwitchCompat(context).apply {
+        text = label
+        isChecked = checked
+        textSize = 13f
+        setTextColor(ContextCompat.getColor(context, R.color.fg_soft))
+        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) }
+    }
+
+    private fun field(hint: String, value: String, numeric: Boolean): EditText = EditText(context).apply {
+        setText(value)
+        this.hint = hint
+        textSize = 13f
+        setSingleLine(true)
+        inputType = if (numeric) InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL else InputType.TYPE_CLASS_TEXT
+        setTextColor(ContextCompat.getColor(context, R.color.fg_primary))
+        setHintTextColor(ContextCompat.getColor(context, R.color.fg_muted))
+        setBackgroundResource(R.drawable.bg_dialog_input)
+        setPadding(dp(10), 0, dp(10), 0)
+    }
+
+    private fun label(text: String, top: Int = 14): TextView = TextView(context).apply {
+        this.text = text
+        textSize = 12f
+        setTextColor(ContextCompat.getColor(context, R.color.fg_muted))
+        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(top) }
+    }
     private val mainHandler = Handler(Looper.getMainLooper())
 
     fun show() {
@@ -41,6 +76,30 @@ class SettingsDialog(
         b.switchTelemetry.isChecked = prefs.telemetryEnabled
         b.switchBootLaunch.isChecked = prefs.autoStartOnBoot
         b.editOverheatC.setText(prefs.overheatTempC.toString())
+
+        // ---- v2 section, built in code and inserted above the Cancel/Save row ----
+        val content = (b.root.getChildAt(0) as ScrollView).getChildAt(0) as LinearLayout
+        val v2 = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        v2.addView(label("Voice & identity"))
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) }
+        }
+        val editDevice = field("Device ID (e.g. op6t)", prefs.deviceId, false).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(40), 1.4f).apply { marginEnd = dp(6) }
+        }
+        val editWake = field("Wake 0.2–0.9", prefs.wakeThreshold.toString(), true).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f)
+        }
+        row.addView(editDevice); row.addView(editWake)
+        v2.addView(row)
+        val swVoice = sw("Voice: mic button + hand wave", prefs.voiceEnabled)
+        val swWake = sw("Hands-free wake word \"Hey Jarvis\" (beta · $wakeStatus)", prefs.wakeWordEnabled)
+        val swSpeak = sw("Speak replies & announcements", prefs.speakReplies)
+        val swWave = sw("Hand wave over proximity sensor starts listening", prefs.proximityWave)
+        val swLoc = sw("Use device location for weather & city", prefs.useLocation)
+        listOf(swVoice, swWake, swSpeak, swWave, swLoc).forEach { v2.addView(it) }
+        content.addView(v2, (content.childCount - 1).coerceAtLeast(0))
 
         b.btnTestConn.setOnClickListener {
             b.txtTestResult.visibility = View.VISIBLE
@@ -67,6 +126,13 @@ class SettingsDialog(
             prefs.autoStartOnBoot = b.switchBootLaunch.isChecked
             val tempVal = b.editOverheatC.text.toString().toIntOrNull() ?: 39
             prefs.overheatTempC = tempVal.coerceIn(32, 50)
+            prefs.deviceId = editDevice.text.toString()
+            prefs.wakeThreshold = editWake.text.toString().toFloatOrNull() ?: 0.5f
+            prefs.voiceEnabled = swVoice.isChecked
+            prefs.wakeWordEnabled = swWake.isChecked
+            prefs.speakReplies = swSpeak.isChecked
+            prefs.proximityWave = swWave.isChecked
+            prefs.useLocation = swLoc.isChecked
 
             dialog.dismiss()
             onSaved()

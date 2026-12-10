@@ -13,11 +13,28 @@ data class PanelSummary(
     val hubLuxTs: Long = 0L,
     val weather: WeatherData? = null,
     val smartDevices: List<SmartDevice> = emptyList(),
+    val actions: List<PanelAction> = emptyList(),
+    val announce: Announcement? = null,
+    val reloadToken: String = "",
+    val latestVersion: String = "",
     val fetchedAtMs: Long = System.currentTimeMillis(),
     val source: DataSource = DataSource.NONE
 )
 
 enum class DataSource { NONE, POLARIS, OPEN_METEO, CACHE }
+
+data class PanelAction(val id: String, val name: String, val icon: String)
+
+data class Announcement(val id: String, val text: String, val audioUrl: String?)
+
+data class VoiceResult(
+    val heard: String,
+    val reply: String,
+    val audioUrl: String?,
+    val handledBy: String,
+    val totalMs: Int,
+    val error: String?
+)
 
 data class WeatherData(
     val tempC: Double,
@@ -89,7 +106,29 @@ object PanelJsonParser {
         // Optional smart-home devices array if exposed by Polaris
         val devices = parseSmartDevices(root.optJSONArray("home_devices") ?: root.optJSONArray("devices"))
 
+        val actions = mutableListOf<PanelAction>()
+        val actArr = root.optJSONArray("actions")
+        if (actArr != null) {
+            for (i in 0 until actArr.length()) {
+                val o = actArr.optJSONObject(i) ?: continue
+                val id = o.optString("id", "")
+                if (id.isNotBlank()) actions.add(PanelAction(id, o.optString("name", id), o.optString("icon", "")))
+            }
+        }
+        val annObj = root.optJSONObject("announce")
+        val announce = if (annObj != null && annObj.optString("id", "").isNotBlank()) {
+            Announcement(
+                annObj.optString("id"),
+                annObj.optString("text", ""),
+                if (annObj.isNull("audio_url")) null else annObj.optString("audio_url", "").ifBlank { null }
+            )
+        } else null
+
         return PanelSummary(
+            actions = actions,
+            announce = announce,
+            reloadToken = root.optString("reload_token", ""),
+            latestVersion = root.optString("latest_version", ""),
             city = city,
             idleSeconds = idleSeconds,
             frameUrl = frameUrl,

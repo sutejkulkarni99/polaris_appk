@@ -5,12 +5,32 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.io.File
+import java.net.URLEncoder
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class PanelRepository(context: Context, private val prefs: PanelPrefs) {
 
     private val client = PolarisTls.createHttpClient(context)
     private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val voiceExecutor = Executors.newSingleThreadExecutor()
+    private val slowClient = client.newBuilder().readTimeout(90, TimeUnit.SECONDS).writeTimeout(30, TimeUnit.SECONDS).build()
+    private val cacheDir: File = context.cacheDir
+    private val appVersion: String = try {
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: ""
+    } catch (_: Exception) { "" }
+
+    private fun enc(v: String): String = URLEncoder.encode(v, "UTF-8")
+
+    /** device_id + rounded location (if allowed) as query string for the summary. */
+    private fun summaryQuery(): String {
+        val sb = StringBuilder("?device_id=").append(enc(prefs.deviceId))
+        if (prefs.useLocation && prefs.lastLat.isNotBlank() && prefs.lastLon.isNotBlank()) {
+            sb.append("&lat=").append(prefs.lastLat).append("&lon=").append(prefs.lastLon)
+        }
+        return sb.toString()
+    }
 
     data class FetchOutcome(
         val summary: PanelSummary?,
@@ -25,7 +45,7 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
                 val start = System.currentTimeMillis()
                 try {
                     val req = Request.Builder()
-                        .url("$baseUrl/api/panel/summary")
+                        .url("$baseUrl/api/panel/summary" + summaryQuery())
                         .header("Cache-Control", "no-store")
                         .build()
                     client.newCall(req).execute().use { resp ->
@@ -103,6 +123,12 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
         ioExecutor.execute {
             try {
                 val json = JSONObject().apply {
+                    put("device_id", prefs.deviceId)
+                    put("app_version", appVersion)
+                    if (prefs.useLocation && prefs.lastLat.isNotBlank()) {
+                        put("lat", prefs.lastLat.toDoubleOrNull() ?: 0.0)
+                        put("lon", prefs.lastLon.toDoubleOrNull() ?: 0.0)
+                    }
                     if (lux != null) put("lux", lux)
                     put("battery_pct", batteryPct)
                     put("battery_temp_c", batteryTempC.toDouble())
@@ -144,6 +170,81 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
                 }
             } catch (e: Exception) {
                 callback(false, e.message ?: "Toggle failed")
+            }
+        }
+    }
+
+    fun runActionAsync(actionId: String, callback: (Boolean, String?) -> Unit) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        if (baseUrl.isEmpty()) { callback(false, "Polaris not configured"); return }
+        ioExecutor.execute {
+            try {
+                val payload = JSONObject().put("id", actionId).toString()
+                    .toRequestBody("application/json; charset=utf-8".toMediaType())
+                val req = Request.Builder().url("$baseUrl/api/panel/action").post(payload).build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) callback(true, null) else callback(false, "HTTP ${resp.code}")
+                }
+            } catch (e: Exception) {
+                callback(false, e.message ?: "Action failed")
+            }
+        }
+    }
+
+    /** Sends a 16 kHz mono 16-bit WAV to Polaris; Polaris runs Whisper -> HA/Ollama -> Piper. */
+    fun sendVoiceAsync(wav: ByteArray, callback: (VoiceResult) -> Unit) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        if (baseUrl.isEmpty()) {
+            callback(VoiceResult("", "", null, "", 0, "Polaris not configured")); return
+        }
+        voiceExecutor.execute {
+            try {
+                val body = wav.toRequestBody("audio/wav".toMediaType())
+                val req = Request.Builder()
+                    .url("$baseUrl/api/panel/voice?device_id=" + enc(prefs.deviceId))
+                    .post(body)
+                    .build()
+                slowClient.newCall(req).execute().use { resp ->
+                    val txt = resp.body?.string().orEmpty()
+                    val o = try { JSONObject(txt) } catch (_: Exception) { JSONObject() }
+                    if (!resp.isSuccessful) {
+                        callback(VoiceResult("", "", null, "", 0, o.optString("error", "HTTP ${resp.code}")))
+                        return@execute
+                    }
+                    val ms = o.optJSONObject("ms")
+                    callback(
+                        VoiceResult(
+                            heard = o.optString("heard", ""),
+                            reply = o.optString("reply", ""),
+                            audioUrl = if (o.isNull("audio_url")) null else o.optString("audio_url", "").ifBlank { null },
+                            handledBy = o.optString("handled_by", ""),
+                            totalMs = ms?.optInt("total", 0) ?: 0,
+                            error = null
+                        )
+                    )
+                }
+            } catch (e: Exception) {
+                callback(VoiceResult("", "", null, "", 0, e.message ?: "Voice request failed"))
+            }
+        }
+    }
+
+    /** Downloads a reply/announcement audio file (relative /api/... path) to cache; returns the file or null. */
+    fun downloadAudioAsync(path: String, callback: (File?) -> Unit) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        if (baseUrl.isEmpty()) { callback(null); return }
+        voiceExecutor.execute {
+            try {
+                val url = if (path.startsWith("http")) path else "$baseUrl$path"
+                slowClient.newCall(Request.Builder().url(url).build()).execute().use { resp ->
+                    if (!resp.isSuccessful) { callback(null); return@execute }
+                    val f = File(cacheDir, "reply_${System.currentTimeMillis()}.mp3")
+                    f.writeBytes(resp.body?.bytes() ?: ByteArray(0))
+                    cacheDir.listFiles()?.filter { it.name.startsWith("reply_") && it != f }?.forEach { it.delete() }
+                    callback(if (f.length() > 0) f else null)
+                }
+            } catch (_: Exception) {
+                callback(null)
             }
         }
     }
