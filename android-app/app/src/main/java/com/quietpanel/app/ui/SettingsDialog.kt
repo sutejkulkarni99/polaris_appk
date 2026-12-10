@@ -25,6 +25,8 @@ class SettingsDialog(
     private val prefs: PanelPrefs,
     private val repository: PanelRepository,
     private val wakeStatus: String = "",
+    private val voiceStatus: String = "",
+    private val onRunSetup: () -> Unit = {},
     private val onSaved: () -> Unit
 ) {
     private fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).toInt()
@@ -56,10 +58,11 @@ class SettingsDialog(
         layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(top) }
     }
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var dialogRef: Dialog? = null
 
     fun show() {
         val b = DialogSettingsBinding.inflate(LayoutInflater.from(context))
-        val dialog = Dialog(context, R.style.Theme_QuietPanel_Dialog).apply {
+        val dialog = Dialog(context, R.style.Theme_QuietPanel_Dialog).also { dialogRef = it }.apply {
             setContentView(b.root)
             setCanceledOnTouchOutside(true)
             window?.apply {
@@ -80,6 +83,15 @@ class SettingsDialog(
         // ---- v2 section, built in code and inserted above the Cancel/Save row ----
         val content = (b.root.getChildAt(0) as ScrollView).getChildAt(0) as LinearLayout
         val v2 = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        v2.addView(label("Setup: ${prefs.deviceId} · ${if (prefs.profile == "local") "Local voice" else "Thin"} · " +
+            (if (prefs.fixedPosition) "fixed position" else "follows device") + (if (prefs.room.isNotBlank()) " · room ${prefs.room}" else "")))
+        v2.addView(label("Speech: $voiceStatus", top = 2))
+        v2.addView(TextView(context).apply {
+            text = "Run setup again ›"; textSize = 14f
+            setTextColor(ContextCompat.getColor(context, R.color.accent))
+            setPadding(0, dp(8), 0, dp(4))
+            setOnClickListener { dialogRef?.dismiss(); onRunSetup() }
+        })
         v2.addView(label("Voice & identity"))
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -97,7 +109,7 @@ class SettingsDialog(
         val swWake = sw("Hands-free: say \"Polaris\" / \"Hey Polaris\" ($wakeStatus)", prefs.wakeWordEnabled)
         val swSpeak = sw("Speak replies & announcements", prefs.speakReplies)
         val swWave = sw("Hand wave over proximity sensor starts listening", prefs.proximityWave)
-        val swLoc = sw("Use device location for weather & city", prefs.useLocation)
+        val swLoc = sw("Use location (position from setup) for weather, city & departures", prefs.useLocation)
         val swFollow = sw("Follow-up: keep listening briefly after a reply", prefs.followUp)
         val swBrief = sw("Morning briefing on the first wave after 06:00", prefs.morningBriefing)
         listOf(swVoice, swWake, swSpeak, swFollow, swWave, swBrief, swLoc).forEach { v2.addView(it) }
@@ -118,7 +130,16 @@ class SettingsDialog(
         }
         trow.addView(editTStart); trow.addView(editTEnd); trow.addView(editTDur)
         v2.addView(trow)
-        v2.addView(label("Tips: long-press the mic for departures now · tap the timer badge for time left, long-press to cancel.", top = 8))
+        v2.addView(label("Walking pace (walk times to stops)"))
+        val rgPace = android.widget.RadioGroup(context).apply { orientation = android.widget.RadioGroup.HORIZONTAL }
+        listOf("relaxed" to 301, "normal" to 302, "brisk" to 303).forEach { (name, id) ->
+            rgPace.addView(android.widget.RadioButton(context).apply {
+                text = name; this.id = id; textSize = 13f; setTextColor(ContextCompat.getColor(context, R.color.fg_soft))
+            })
+        }
+        rgPace.check(when (prefs.walkPace) { "relaxed" -> 301; "brisk" -> 303; else -> 302 })
+        v2.addView(rgPace)
+        v2.addView(label("Tips: 🚆 (bottom left) or long-press the mic = departures · tap the timer badge for time left, long-press to cancel.", top = 8))
         content.addView(v2, (content.childCount - 1).coerceAtLeast(0))
 
         b.btnTestConn.setOnClickListener {
@@ -152,6 +173,11 @@ class SettingsDialog(
             prefs.transitEndHour = editTEnd.text.toString().toIntOrNull() ?: 10
             prefs.transitDurSec = editTDur.text.toString().toIntOrNull() ?: 20
             prefs.morningBriefing = swBrief.isChecked
+            val pace = when (rgPace.checkedRadioButtonId) { 301 -> "relaxed"; 303 -> "brisk"; else -> "normal" }
+            if (pace != prefs.walkPace) {
+                prefs.walkPace = pace
+                repository.setDevicePrefsAsync(org.json.JSONObject().put("pace", pace))
+            }
             prefs.voiceEnabled = swVoice.isChecked
             prefs.wakeWordEnabled = swWake.isChecked
             prefs.speakReplies = swSpeak.isChecked

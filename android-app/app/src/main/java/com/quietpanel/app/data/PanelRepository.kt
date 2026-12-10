@@ -15,6 +15,7 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
     private val client = PolarisTls.createHttpClient(context)
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val voiceExecutor = Executors.newSingleThreadExecutor()
+    private val transitExecutor = Executors.newSingleThreadExecutor()
     private val slowClient = client.newBuilder().readTimeout(90, TimeUnit.SECONDS).writeTimeout(30, TimeUnit.SECONDS).build()
     private val cacheDir: File = context.cacheDir
     private val appVersion: String = try {
@@ -207,7 +208,8 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
             end = o.optBoolean("end", false),
             expectFollowup = o.optBoolean("expect_followup", false),
             actionsJson = o.optJSONArray("actions")?.toString() ?: "[]",
-            card = if (o.isNull("card")) "" else o.optString("card", "")
+            card = if (o.isNull("card")) "" else o.optString("card", ""),
+            speakText = o.optString("speak_text", "")
         )
     }
 
@@ -231,12 +233,12 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
     }
 
     /** Same pipeline as voice, but with text (used for the morning briefing). */
-    fun sendTextAsync(text: String, callback: (VoiceResult) -> Unit) {
+    fun sendTextAsync(text: String, speak: Boolean = true, callback: (VoiceResult) -> Unit) {
         val baseUrl = normalizeUrl(prefs.serverUrl)
         if (baseUrl.isEmpty()) { callback(VoiceResult("", "", null, "", 0, "Polaris not configured")); return }
         voiceExecutor.execute {
             try {
-                val url = "$baseUrl/api/panel/voice/text?speak=1&q=" + enc(text) + "&device_id=" + enc(prefs.deviceId)
+                val url = "$baseUrl/api/panel/voice/text?speak=" + (if (speak) "1" else "0") + "&q=" + enc(text) + "&device_id=" + enc(prefs.deviceId)
                 slowClient.newCall(Request.Builder().url(url).build()).execute().use { resp -> callback(parseVoice(resp)) }
             } catch (e: Exception) {
                 callback(VoiceResult("", "", null, "", 0, e.message ?: "Request failed"))
@@ -260,17 +262,52 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
     }
 
     /** Live departures for the stops near this panel. */
-    fun fetchTransitAsync(callback: (JSONObject?) -> Unit) {
+    fun fetchTransitAsync(stop: String = "", arrivals: Boolean = false, callback: (JSONObject?) -> Unit) {
         val baseUrl = normalizeUrl(prefs.serverUrl)
         if (baseUrl.isEmpty()) { callback(null); return }
-        ioExecutor.execute {
+        transitExecutor.execute {
             try {
-                val url = "$baseUrl/api/panel/transit" + summaryQuery()
+                val url = "$baseUrl/api/panel/transit" + summaryQuery() + "&stop=" + enc(stop) + "&arr=" + (if (arrivals) "1" else "0")
                 slowClient.newCall(Request.Builder().url(url).build()).execute().use { resp ->
                     val o = try { JSONObject(resp.body?.string().orEmpty()) } catch (_: Exception) { null }
                     callback(if (resp.isSuccessful) o else null)
                 }
             } catch (_: Exception) { callback(null) }
+        }
+    }
+
+    /** Per-device preferences stored on Polaris (preferred stop, pins, walk times, pace, position, profile, room). */
+    fun setDevicePrefsAsync(body: JSONObject, callback: (JSONObject?) -> Unit = {}) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        if (baseUrl.isEmpty()) { callback(null); return }
+        ioExecutor.execute {
+            try {
+                val req = Request.Builder().url("$baseUrl/api/panel/device/prefs?device_id=" + enc(prefs.deviceId))
+                    .post(body.toString().toRequestBody("application/json".toMediaType())).build()
+                client.newCall(req).execute().use { resp ->
+                    val o = try { JSONObject(resp.body?.string().orEmpty()) } catch (_: Exception) { null }
+                    callback(if (resp.isSuccessful) o?.optJSONObject("prefs") else null)
+                }
+            } catch (_: Exception) { callback(null) }
+        }
+    }
+
+    /** Address search for the setup page (Polaris -> OpenStreetMap). Each item: name, lat, lon. */
+    fun geocodeAsync(q: String, rawUrl: String = prefs.serverUrl, callback: (List<Triple<String, Double, Double>>) -> Unit) {
+        val baseUrl = normalizeUrl(rawUrl)
+        if (baseUrl.isEmpty() || q.isBlank()) { callback(emptyList()); return }
+        ioExecutor.execute {
+            try {
+                val url = "$baseUrl/api/panel/geocode?q=" + enc(q) + "&device_id=" + enc(prefs.deviceId)
+                slowClient.newCall(Request.Builder().url(url).build()).execute().use { resp ->
+                    val arr = try { JSONObject(resp.body?.string().orEmpty()).optJSONArray("results") } catch (_: Exception) { null }
+                    val out = mutableListOf<Triple<String, Double, Double>>()
+                    if (arr != null) for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i); out.add(Triple(o.optString("name"), o.optDouble("lat"), o.optDouble("lon")))
+                    }
+                    callback(out)
+                }
+            } catch (_: Exception) { callback(emptyList()) }
         }
     }
 

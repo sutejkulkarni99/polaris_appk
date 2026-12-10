@@ -71,6 +71,8 @@ class MainActivity : AppCompatActivity() {
     private var transitInRotation = false
     private var transitElapsed = 0
     private var transitManualUntil = 0L
+    private var transitStop = ""
+    private var transitArrivals = false
 
     private val tickRunnable = object : Runnable {
         override fun run() {
@@ -155,7 +157,8 @@ class MainActivity : AppCompatActivity() {
             },
             onOpenSettings = {
                 isDialogOpen = true
-                SettingsDialog(this, prefs, repository, wakeStatus = voice.wakeStatus) {
+                SettingsDialog(this, prefs, repository, wakeStatus = voice.wakeStatus, voiceStatus = voice.localStatus,
+                    onRunSetup = { openSetup() }) {
                     isDialogOpen = false
                     voice.onSettingsChanged()
                     ensurePermissions(force = true)
@@ -208,7 +211,7 @@ class MainActivity : AppCompatActivity() {
                 if (slideshowActive) hideSlideshow()
             },
             onNeedPermission = { ensurePermissions(force = true) },
-            onShowTransit = { showTransitManual() }
+            onShowTransit = { arr, stop -> transitArrivals = arr; transitStop = stop; showTransitManual(refetch = true) }
         )
         proximity = ProximityWave(this) {
             lastTouchMs = System.currentTimeMillis()
@@ -224,10 +227,28 @@ class MainActivity : AppCompatActivity() {
         binding.timerBadge.setOnLongClickListener { voice.onBadgeLongPress(); true }
         binding.voiceCard.setOnClickListener { voice.onCardTap() }
 
-        transit = TransitBoard(this, binding.transitBoard)
-        binding.transitBoard.setOnClickListener { endTransit() }
+        transit = TransitBoard(this, binding.transitBoard, object : TransitBoard.Listener {
+            override fun onSelectStop(key: String) { transitStop = key; touchTransit(); fetchTransitNow() }
+            override fun onToggleArrivals() { transitArrivals = !transitArrivals; touchTransit(); fetchTransitNow() }
+            override fun onSetPreferred(key: String) { touchTransit(); savePrefs(JSONObject().put("preferred", key)) }
+            override fun onTogglePin(key: String) {
+                touchTransit()
+                val pins = transitData?.optJSONArray("nearby")?.let { arr ->
+                    (0 until arr.length()).map { arr.getJSONObject(it) }.filter { it.optBoolean("pinned") }.map { it.optString("key") }
+                }.orEmpty().toMutableList()
+                if (key in pins) pins.remove(key) else pins.add(key)
+                savePrefs(JSONObject().put("pins", org.json.JSONArray(pins)))
+            }
+            override fun onWalkOverride(key: String, minutes: Int) {
+                touchTransit(); savePrefs(JSONObject().put("walk_override", JSONObject().put(key, minutes)))
+            }
+            override fun onClose() { endTransit() }
+            override fun onInteraction() { touchTransit() }
+        })
+        binding.transitChip.setOnClickListener { transitStop = ""; showTransitManual(refetch = true) }
 
         applyOrientation()
+        if (!prefs.setupDone) mainHandler.postDelayed({ openSetup() }, 800L)
         repository.loadCachedPolaris()?.let {
             currentSummary = it
             uiController.bindSummary(it)
@@ -291,7 +312,8 @@ class MainActivity : AppCompatActivity() {
                 inTransitWindow() && transitData != null) {
                 transitInRotation = true
                 transitElapsed = 0
-                transit.bind(transitData)
+                transitStop = ""; transitArrivals = false
+                transit.bind(transitData, "", false)
                 transit.show()
             } else if (uiController.elapsedSec >= limit) {
                 val next = if (uiController.currentScene == ClockWeatherController.Scene.CLOCK) {
@@ -394,6 +416,7 @@ class MainActivity : AppCompatActivity() {
             binding.topLeftBadge.visibility = View.GONE
         }
 
+        binding.transitChip.visibility = if (prefs.serverUrl.isNotBlank()) View.VISIBLE else View.GONE
         val downCount = currentSummary?.downServices?.size ?: 0
         if (downCount > 0) {
             binding.topRightAlert.visibility = View.VISIBLE
@@ -427,11 +450,13 @@ class MainActivity : AppCompatActivity() {
         if (wanted && !transitFetching && now - lastTransitFetchMs > 60_000L && prefs.serverUrl.isNotBlank()) {
             transitFetching = true
             lastTransitFetchMs = now
-            repository.fetchTransitAsync { data ->
+            val stop = if (transit.isShowing) transitStop else ""
+            val arr = transit.isShowing && transitArrivals
+            repository.fetchTransitAsync(stop, arr) { data ->
                 mainHandler.post {
                     transitFetching = false
                     if (data != null) transitData = data
-                    if (transit.isShowing) transit.bind(transitData)
+                    if (transit.isShowing) transit.bind(transitData, transitStop, transitArrivals)
                 }
             }
         }
@@ -443,19 +468,56 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showTransitManual() {
+    private fun showTransitManual(refetch: Boolean = false) {
         if (slideshowActive) hideSlideshow()
         lastTouchMs = System.currentTimeMillis()
-        transitManualUntil = System.currentTimeMillis() + 60_000L
+        transitManualUntil = System.currentTimeMillis() + 90_000L
         transitInRotation = false
-        transit.bind(transitData)
+        val stale = transitStop.isNotBlank() || transitArrivals || refetch
+        transit.bind(if (stale) null else transitData, transitStop, transitArrivals, loading = stale)
         transit.show()
-        if (System.currentTimeMillis() - lastTransitFetchMs > 20_000L) lastTransitFetchMs = 0L
+        if (stale) fetchTransitNow()
+    }
+
+    /** Any interaction keeps the board open (90 s) and stops the rotation timer. */
+    private fun touchTransit() {
+        lastTouchMs = System.currentTimeMillis()
+        transitManualUntil = System.currentTimeMillis() + 90_000L
+        transitInRotation = false
+    }
+
+    private fun fetchTransitNow() {
+        transit.bind(transitData, transitStop, transitArrivals, loading = true)
+        transitFetching = true
+        lastTransitFetchMs = System.currentTimeMillis()
+        repository.fetchTransitAsync(transitStop, transitArrivals) { data ->
+            mainHandler.post {
+                transitFetching = false
+                if (data != null) transitData = data
+                if (transit.isShowing) transit.bind(transitData, transitStop, transitArrivals)
+            }
+        }
+    }
+
+    private fun savePrefs(body: JSONObject) {
+        repository.setDevicePrefsAsync(body) { _ -> mainHandler.post { if (transit.isShowing) fetchTransitNow() } }
+    }
+
+    private fun openSetup() {
+        isDialogOpen = true
+        SetupDialog(this, prefs, repository, location) {
+            isDialogOpen = false
+            voice.onSettingsChanged()
+            ensurePermissions(force = true)
+            transitData = null; lastTransitFetchMs = 0L
+            refreshSummary()
+        }.show()
     }
 
     private fun endTransit() {
         transit.hide()
         transitManualUntil = 0L
+        transitStop = ""; transitArrivals = false
         if (transitInRotation) {
             transitInRotation = false
             uiController.switchTo(ClockWeatherController.Scene.CLOCK)

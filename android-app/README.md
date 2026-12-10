@@ -49,3 +49,11 @@ A clean, modular native Android panel designed for always-on phones and older ta
 - **Departures board** (`ui/TransitBoard.kt`): 3rd screen in the rotation during a time window (default 06–10, Settings), live departures for the 3 nearest stops of different kinds within 1.5 km + the main station, with walk time; unreachable ones greyed out. Long-press the mic to show it any time. Data: Transitous (transitous.org/sources).
 - **Morning briefing** on the first hand wave after 06:00 (time, weather, next train, server issues).
 - Fine location (rounded to ~10 m), sent only to Polaris.
+
+## v2.3.0 (Dec 2026)
+- **Setup page** on first start (and Settings → Run setup): Polaris URL + test, device ID, room, voice profile, panel position.
+- **Voice profiles:** *Local voice* (speech recognition + spoken reply on the phone, Polaris only gets text → ~1 s for simple commands) or *Thin* (Polaris does speech, for weak devices). Suggested from RAM/CPU. Local falls back to Polaris automatically if the phone has no usable recognizer.
+- **Panel position:** *Fixed* (best GPS fix or a typed address, saved once — wall panels) or *Follow device* (only fixes ≤ 60 m are accepted).
+- **Departures board:** 🚆 button bottom left (any time), Departures ⇄ Arrivals, preferred stop (★), pins, all stops within 1.5 km in a strip with walk times; real street walking times + platform buffer + your pace; long-press a stop title to set your own walk time.
+- **Offline fallback:** timers and the time still work by voice when Polaris is unreachable (Local voice profile).
+- Server (Polaris): location-aware place names in speech (nearby stop names, abbreviations like "Techfak", German sound-alikes), shopping-list guard for the AI, voice log (`/api/panel/voice/log`), per-device preferences.

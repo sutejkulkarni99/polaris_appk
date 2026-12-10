@@ -143,6 +143,37 @@ class PanelPrefs(context: Context) {
         get() = prefs.getString("time_items", "[]") ?: "[]"
         set(v) = prefs.edit().putString("time_items", v).apply()
 
+    // ---- v2.3: setup, profile, position ----
+    var setupDone: Boolean
+        get() = prefs.getBoolean("setup_done_23", false)
+        set(v) = prefs.edit().putBoolean("setup_done_23", v).apply()
+
+    /** "local" = speech recognition + voice on this device, "thin" = Polaris does speech */
+    var profile: String
+        get() = prefs.getString("profile", "thin") ?: "thin"
+        set(v) = prefs.edit().putString("profile", if (v == "local") "local" else "thin").apply()
+
+    var room: String
+        get() = prefs.getString("room", "") ?: ""
+        set(v) = prefs.edit().putString("room", v.trim().lowercase().replace(Regex("[^a-z0-9_]"), "_").take(40)).apply()
+
+    /** Fixed position (wall panel): location is not updated from sensors */
+    var fixedPosition: Boolean
+        get() = prefs.getBoolean("fixed_position", true)
+        set(v) = prefs.edit().putBoolean("fixed_position", v).apply()
+
+    var posLabel: String
+        get() = prefs.getString("pos_label", "") ?: ""
+        set(v) = prefs.edit().putString("pos_label", v).apply()
+
+    var walkPace: String
+        get() = prefs.getString("walk_pace", "normal") ?: "normal"
+        set(v) = prefs.edit().putString("walk_pace", v).apply()
+
+    var lastAcc: Float
+        get() = prefs.getFloat("last_acc", 0f)
+        set(v) = prefs.edit().putFloat("last_acc", v).apply()
+
     var lastReloadToken: String
         get() = prefs.getString("last_reload_token", "") ?: ""
         set(v) = prefs.edit().putString("last_reload_token", v).apply()

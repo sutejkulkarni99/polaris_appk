@@ -39,7 +39,9 @@ data class VoiceResult(
     /** JSON array text of device actions from Polaris (timer_add, alarm_set, reminder, show, ...) */
     val actionsJson: String = "[]",
     /** Extra lines for the card (departure options, shopping list) */
-    val card: String = ""
+    val card: String = "",
+    /** reply text cleaned for speaking (Hbf -> main station, ...) */
+    val speakText: String = ""
 )
 
 data class WeatherData(
