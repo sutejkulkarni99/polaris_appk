@@ -5,8 +5,8 @@ type Orientation = 'landscape' | 'portrait';
 type ViewMode = 'render' | 'source';
 
 const PANEL_PATH = '/editions/quiet-alternating.html';
-const MUNICH_OPEN_METEO =
-  'https://api.open-meteo.com/v1/forecast?latitude=48.1351&longitude=11.5820&current=temperature_2m,apparent_temperature,is_day,weather_code,wind_speed_10m&hourly=temperature_2m,precipitation_probability,weather_code,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset&timezone=Europe%2FBerlin';
+const ERLANGEN_OPEN_METEO =
+  'https://api.open-meteo.com/v1/forecast?latitude=49.5897&longitude=11.0078&current=temperature_2m,apparent_temperature,is_day,weather_code,wind_speed_10m&hourly=temperature_2m,precipitation_probability,weather_code,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset&timezone=Europe%2FBerlin';
 
 export default function App() {
   const [rawHtml, setRawHtml] = useState<string>('');
@@ -27,7 +27,7 @@ export default function App() {
       })
       .catch(() => {});
 
-    fetch(MUNICH_OPEN_METEO)
+    fetch(ERLANGEN_OPEN_METEO)
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (alive && data) setWeather(data);
@@ -47,7 +47,7 @@ export default function App() {
 
   const summaryPayload = useMemo(
     () => ({
-      city: 'Munich',
+      city: 'Erlangen',
       idle_seconds: 120,
       frame_url: '',
       frame_album: null,

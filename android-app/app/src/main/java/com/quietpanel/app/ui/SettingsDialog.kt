@@ -161,9 +161,9 @@ class SettingsDialog(
         b.btnSaveSettings.setOnClickListener {
             prefs.serverUrl = b.editServerUrl.text.toString()
             prefs.fallbackOpenMeteo = b.switchOpenMeteo.isChecked
-            prefs.standaloneCity = b.editCity.text.toString().ifBlank { "Munich" }
-            prefs.standaloneLat = b.editLat.text.toString().ifBlank { "48.1351" }
-            prefs.standaloneLon = b.editLon.text.toString().ifBlank { "11.5820" }
+            prefs.standaloneCity = b.editCity.text.toString().ifBlank { "Erlangen" }
+            prefs.standaloneLat = b.editLat.text.toString().ifBlank { "49.5897" }
+            prefs.standaloneLon = b.editLon.text.toString().ifBlank { "11.0078" }
             prefs.telemetryEnabled = b.switchTelemetry.isChecked
             prefs.autoStartOnBoot = b.switchBootLaunch.isChecked
             val tempVal = b.editOverheatC.text.toString().toIntOrNull() ?: 39

@@ -45,15 +45,15 @@ class PanelPrefs(context: Context) {
         set(v) = prefs.edit().putBoolean("fallback_open_meteo", v).apply()
 
     var standaloneCity: String
-        get() = prefs.getString("standalone_city", "Munich") ?: "Munich"
+        get() = prefs.getString("standalone_city", "Erlangen") ?: "Erlangen"
         set(v) = prefs.edit().putString("standalone_city", v.trim()).apply()
 
     var standaloneLat: String
-        get() = prefs.getString("standalone_lat", "48.1351") ?: "48.1351"
+        get() = prefs.getString("standalone_lat", "49.5897") ?: "49.5897"
         set(v) = prefs.edit().putString("standalone_lat", v.trim()).apply()
 
     var standaloneLon: String
-        get() = prefs.getString("standalone_lon", "11.5820") ?: "11.5820"
+        get() = prefs.getString("standalone_lon", "11.0078") ?: "11.0078"
         set(v) = prefs.edit().putString("standalone_lon", v.trim()).apply()
 
     var telemetryEnabled: Boolean
