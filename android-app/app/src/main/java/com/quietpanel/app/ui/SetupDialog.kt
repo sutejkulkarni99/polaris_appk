@@ -710,7 +710,7 @@ class SetupDialog(
                             }
                             stopRow.setOnClickListener {
                                 if (key.isBlank()) return@setOnClickListener
-                                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                stopRow.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                                 val next = key !in pinnedStops
                                 if (next) pinnedStops.add(key) else pinnedStops.remove(key)
                                 syncBox(next)
