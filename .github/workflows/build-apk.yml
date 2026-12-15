@@ -3,7 +3,6 @@ name: Build Android APK
 on:
   push:
     branches: [ main, master ]
-    paths-ignore: [ 'gesture-recorder/**', '.github/workflows/build-gesture-recorder.yml' ]
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
