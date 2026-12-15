@@ -1,7 +1,7 @@
 package com.quietpanel.app.ui
 
-import android.app.Dialog
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.os.Handler
 import android.os.Looper
@@ -10,17 +10,14 @@ import android.text.TextUtils
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
-import android.view.WindowManager
 import android.widget.EditText
-import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
-import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.ContextCompat
+import androidx.core.widget.ImageViewCompat
 import com.quietpanel.app.R
 import com.quietpanel.app.voice.TimeKeeper
 import java.util.Locale
@@ -32,7 +29,7 @@ class TimerDialog(
     private val onDismissed: () -> Unit = {}
 ) {
     private val handler = Handler(Looper.getMainLooper())
-    private var dialog: Dialog? = null
+    private var activeSheet: PanelSheet.SheetHandle? = null
     private lateinit var clearBtn: TextView
     private lateinit var listContainer: LinearLayout
     private val timerUpdaters = mutableListOf<(Long) -> Unit>()
@@ -41,7 +38,7 @@ class TimerDialog(
         override fun run() {
             val now = System.currentTimeMillis()
             if (keeper.items.any { !it.paused && it.endAt <= now }) {
-                dialog?.dismiss()
+                activeSheet?.dismiss()
                 return
             }
             timerUpdaters.forEach { it(now) }
@@ -49,79 +46,45 @@ class TimerDialog(
         }
     }
 
-    private val autoCloseRunnable = Runnable { dialog?.dismiss() }
-
-    private fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).toInt()
+    private fun dp(v: Int): Int = PanelSheet.dp(context, v)
     private fun col(id: Int): Int = ContextCompat.getColor(context, id)
 
     fun show() {
-        dialog?.dismiss()
-        val d = Dialog(context, R.style.Theme_QuietPanel_Dialog)
-        dialog = d
-
-        val frame = FrameLayout(context).apply {
-            setPadding(dp(12), 0, dp(12), 0)
-        }
-        val scroll = ScrollView(context).apply {
-            setBackgroundResource(R.drawable.bg_sheet)
-            overScrollMode = View.OVER_SCROLL_NEVER
-            isVerticalScrollBarEnabled = false
-        }
-        val root = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(16))
-        }
-        scroll.addView(root, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
-        frame.addView(scroll, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
-
-        // 1. Header
-        val header = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(10))
-        }
-        header.addView(
-            TextView(context).apply {
-                text = "Timers & Alarms"
-                textSize = 17f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(col(R.color.fg_primary))
-            },
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        activeSheet?.dismiss()
+        lateinit var sheet: PanelSheet.SheetHandle
+        sheet = PanelSheet.create(
+            context = context,
+            autoCloseMs = 25_000L,
+            onDismissed = {
+                handler.removeCallbacks(tickRunnable)
+                timerUpdaters.clear()
+                activeSheet = null
+                onDismissed()
+            }
         )
-        clearBtn = TextView(context).apply {
-            text = "Clear timers"
+        activeSheet = sheet
+
+        clearBtn = PanelSheet.pill(context, "Clear all", active = false) {
+            keeper.cancelTimers("")
+            onChanged()
+            sheet.armAutoClose()
+            rebuildList()
+        }.apply {
             textSize = 12f
-            setTextColor(col(R.color.fg_soft))
-            setBackgroundResource(R.drawable.bg_pill)
-            gravity = Gravity.CENTER
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-            setOnClickListener {
-                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                keeper.cancelTimers("")
-                onChanged()
-                armAutoClose()
-                rebuildList()
-            }
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(34))
         }
-        header.addView(
-            clearBtn,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = dp(8)
-            }
-        )
-        val closeBtn = ImageButton(context).apply {
-            setImageResource(R.drawable.ic_close)
-            setBackgroundResource(R.drawable.bg_pill)
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            contentDescription = "Close timers"
-            setOnClickListener { d.dismiss() }
-        }
-        header.addView(closeBtn, LinearLayout.LayoutParams(dp(36), dp(34)))
-        root.addView(header)
 
-        // 2. Preset strip
+        sheet.container.addView(
+            PanelSheet.header(
+                context = context,
+                title = "Timers & Alarms",
+                subtitle = "On-device countdowns",
+                trailingViews = listOf(clearBtn),
+                onClose = { sheet.dismiss() }
+            )
+        )
+
+        // Preset row
         val presets = listOf(
             Triple("+ 3m Tea", 180L, "tea"),
             Triple("+ 5m", 300L, ""),
@@ -134,21 +97,11 @@ class TimerDialog(
             gravity = Gravity.CENTER_VERTICAL
         }
         presets.forEachIndexed { idx, (labelTxt, secs, itemLabel) ->
-            val p = TextView(context).apply {
-                text = labelTxt
-                textSize = 12.5f
-                setTextColor(col(R.color.fg_soft))
-                setBackgroundResource(R.drawable.bg_pill)
-                gravity = Gravity.CENTER
-                setSingleLine(true)
-                setPadding(dp(12), dp(7), dp(12), dp(7))
-                setOnClickListener {
-                    performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                    keeper.addTimer(secs, itemLabel)
-                    onChanged()
-                    armAutoClose()
-                    rebuildList()
-                }
+            val p = PanelSheet.pill(context, labelTxt, active = false) {
+                keeper.addTimer(secs, itemLabel)
+                onChanged()
+                sheet.armAutoClose()
+                rebuildList()
             }
             presetRow.addView(
                 p,
@@ -162,17 +115,20 @@ class TimerDialog(
             overScrollMode = View.OVER_SCROLL_NEVER
             addView(presetRow)
         }
-        root.addView(
+        sheet.container.addView(
             presetScroll,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(10)
             }
         )
 
-        // 3. Custom input row
+        // Custom quick start row
         val inputRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(12)
+            }
         }
         val editMin = EditText(context).apply {
             hint = "Min"
@@ -188,75 +144,42 @@ class TimerDialog(
             hint = "Label"
             textSize = 13f
             setSingleLine(true)
-            inputType = InputType.TYPE_CLASS_TEXT
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             setTextColor(col(R.color.fg_primary))
             setHintTextColor(col(R.color.fg_muted))
             setBackgroundResource(R.drawable.bg_dialog_input)
             setPadding(dp(10), 0, dp(10), 0)
         }
-        val btnStart = TextView(context).apply {
-            text = "+ Start"
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(col(R.color.accent))
-            setBackgroundResource(R.drawable.bg_pill_active)
-            gravity = Gravity.CENTER
-            setPadding(dp(14), 0, dp(14), 0)
-            setOnClickListener {
-                val mins = editMin.text.toString().trim().toIntOrNull()
-                if (mins == null || mins !in 1..720) {
-                    Toast.makeText(context, "Enter 1–720 min", Toast.LENGTH_SHORT).show()
-                    armAutoClose()
-                    return@setOnClickListener
-                }
-                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                keeper.addTimer(mins * 60L, editLabel.text.toString())
-                editMin.setText("")
-                editLabel.setText("")
-                onChanged()
-                armAutoClose()
-                rebuildList()
+        val btnStart = PanelSheet.pill(context, "+ Start", active = true) {
+            val mins = editMin.text.toString().trim().toIntOrNull()
+            if (mins == null || mins !in 1..720) {
+                Toast.makeText(context, "Enter 1–720 min", Toast.LENGTH_SHORT).show()
+                sheet.armAutoClose()
+                return@pill
             }
+            keeper.addTimer(mins * 60L, editLabel.text.toString())
+            editMin.setText("")
+            editLabel.setText("")
+            onChanged()
+            sheet.armAutoClose()
+            rebuildList()
+        }.apply {
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(14), 0, dp(14), 0)
         }
         inputRow.addView(editMin, LinearLayout.LayoutParams(dp(72), dp(38)).apply { marginEnd = dp(6) })
         inputRow.addView(editLabel, LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginEnd = dp(6) })
         inputRow.addView(btnStart, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(38)))
-        root.addView(
-            inputRow,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(12)
-            }
-        )
+        sheet.container.addView(inputRow)
 
-        // 4. Active items container
         listContainer = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
         }
-        root.addView(listContainer)
+        sheet.container.addView(listContainer)
 
         rebuildList()
-
-        d.setContentView(frame)
-        d.setCanceledOnTouchOutside(true)
-        d.window?.apply {
-            setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT)
-            setGravity(Gravity.TOP)
-        }
-        d.setOnDismissListener {
-            handler.removeCallbacks(tickRunnable)
-            handler.removeCallbacks(autoCloseRunnable)
-            timerUpdaters.clear()
-            dialog = null
-            onDismissed()
-        }
-        d.show()
+        sheet.dialog.show()
         handler.postDelayed(tickRunnable, 1000L)
-        armAutoClose()
-    }
-
-    private fun armAutoClose() {
-        handler.removeCallbacks(autoCloseRunnable)
-        handler.postDelayed(autoCloseRunnable, 25_000L)
     }
 
     private fun rebuildList() {
@@ -281,16 +204,32 @@ class TimerDialog(
         }
 
         timers.forEach { item ->
-            val row = LinearLayout(context).apply {
+            val card = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundResource(R.drawable.bg_tile)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = dp(8)
+                }
+            }
+
+            val topRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setBackgroundResource(R.drawable.bg_tile)
-                setPadding(dp(12), dp(10), dp(10), dp(10))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = dp(8)
+                }
             }
 
             val countdownTv = TextView(context).apply {
                 typeface = Typeface.MONOSPACE
-                textSize = 16f
+                textSize = 18f
                 setSingleLine(true)
             }
             val updateCountdown: (Long) -> Unit = { ts ->
@@ -310,48 +249,51 @@ class TimerDialog(
             val labelTv = TextView(context).apply {
                 text = labelText
                 textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
                 setTextColor(col(R.color.fg_primary))
                 setSingleLine(true)
                 ellipsize = TextUtils.TruncateAt.END
             }
 
-            row.addView(countdownTv, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(10) })
-            row.addView(labelTv, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+            topRow.addView(countdownTv, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(12) })
+            topRow.addView(labelTv, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            card.addView(topRow)
 
-            fun rowPill(txt: String, marginEndDp: Int = 5, action: () -> Unit): TextView {
-                return TextView(context).apply {
+            val controlsRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+
+            fun rowPill(txt: String, marginEndDp: Int = 6, weight: Float = 1f, action: () -> Unit) {
+                val pill = TextView(context).apply {
                     text = txt
                     textSize = 12f
                     setTextColor(col(R.color.fg_soft))
                     setBackgroundResource(R.drawable.bg_pill)
                     gravity = Gravity.CENTER
                     setSingleLine(true)
-                    setPadding(dp(9), dp(5), dp(9), dp(5))
                     setOnClickListener {
                         performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                         action()
                         onChanged()
-                        armAutoClose()
+                        activeSheet?.armAutoClose()
                         rebuildList()
                     }
-                }.also { v ->
-                    row.addView(v, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                        if (marginEndDp > 0) marginEnd = dp(marginEndDp)
-                    })
                 }
+                controlsRow.addView(
+                    pill,
+                    LinearLayout.LayoutParams(0, dp(32), weight).apply {
+                        if (marginEndDp > 0) marginEnd = dp(marginEndDp)
+                    }
+                )
             }
 
             rowPill(if (item.paused) "Resume" else "Pause") { keeper.togglePauseById(item.id) }
             rowPill("+1m") { keeper.adjustById(item.id, 60L) }
             rowPill("+5m") { keeper.adjustById(item.id, 300L) }
-            rowPill("✕", marginEndDp = 0) { keeper.removeById(item.id) }
+            rowPill("✕", marginEndDp = 0, weight = 0.6f) { keeper.removeById(item.id) }
 
-            listContainer.addView(
-                row,
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(6)
-                }
-            )
+            card.addView(controlsRow)
+            listContainer.addView(card)
         }
 
         alerts.forEach { item ->
@@ -360,10 +302,23 @@ class TimerDialog(
                 gravity = Gravity.CENTER_VERTICAL
                 setBackgroundResource(R.drawable.bg_tile)
                 setPadding(dp(12), dp(10), dp(10), dp(10))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = dp(6)
+                }
             }
-            val prefix = if (item.kind == TimeKeeper.Kind.ALARM) "⏰" else "🔔"
+            val iconRes = if (item.kind == TimeKeeper.Kind.ALARM) R.drawable.ic_timer else R.drawable.ic_calendar
+            row.addView(
+                ImageView(context).apply {
+                    setImageResource(iconRes)
+                    ImageViewCompat.setImageTintList(this, ColorStateList.valueOf(col(R.color.accent)))
+                },
+                LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(8) }
+            )
             val timeTv = TextView(context).apply {
-                text = "$prefix ${TimeKeeper.hm(item.endAt)}"
+                text = TimeKeeper.hm(item.endAt)
                 typeface = Typeface.MONOSPACE
                 textSize = 15f
                 setTextColor(col(R.color.accent))
@@ -383,31 +338,19 @@ class TimerDialog(
                 setSingleLine(true)
                 ellipsize = TextUtils.TruncateAt.END
             }
-            val delBtn = TextView(context).apply {
-                text = "✕"
+            val delBtn = PanelSheet.pill(context, "✕", active = false) {
+                keeper.removeById(item.id)
+                onChanged()
+                activeSheet?.armAutoClose()
+                rebuildList()
+            }.apply {
                 textSize = 12f
-                setTextColor(col(R.color.fg_soft))
-                setBackgroundResource(R.drawable.bg_pill)
-                gravity = Gravity.CENTER
-                setPadding(dp(9), dp(5), dp(9), dp(5))
-                setOnClickListener {
-                    performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                    keeper.removeById(item.id)
-                    onChanged()
-                    armAutoClose()
-                    rebuildList()
-                }
+                setPadding(dp(10), dp(5), dp(10), dp(5))
             }
             row.addView(timeTv, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(10) })
             row.addView(descTv, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
             row.addView(delBtn)
-
-            listContainer.addView(
-                row,
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(6)
-                }
-            )
+            listContainer.addView(row)
         }
     }
 }

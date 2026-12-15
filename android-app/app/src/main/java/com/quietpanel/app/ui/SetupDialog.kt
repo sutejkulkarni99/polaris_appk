@@ -3,33 +3,35 @@ package com.quietpanel.app.ui
 import android.Manifest
 import android.app.Activity
 import android.app.ActivityManager
-import android.app.Dialog
 import android.content.Context
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
+import android.text.TextUtils
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.View
-import android.view.WindowManager
-import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.RadioButton
-import android.widget.RadioGroup
-import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.widget.ImageViewCompat
 import com.quietpanel.app.R
 import com.quietpanel.app.data.PanelPrefs
 import com.quietpanel.app.data.PanelRepository
 import com.quietpanel.app.voice.LocationHelper
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 
-/** First-run setup (also: Settings → Run setup): Polaris URL, device ID, room, voice profile, panel position. */
 class SetupDialog(
     private val activity: Activity,
     private val prefs: PanelPrefs,
@@ -38,195 +40,783 @@ class SetupDialog(
     private val onDone: () -> Unit
 ) {
     private val main = Handler(Looper.getMainLooper())
-    private fun dp(v: Int): Int = (v * activity.resources.displayMetrics.density).toInt()
-    private fun c(id: Int) = ContextCompat.getColor(activity, id)
+    private fun dp(v: Int): Int = PanelSheet.dp(activity, v)
+    private fun col(id: Int): Int = ContextCompat.getColor(activity, id)
 
     private var posLat: Double? = prefs.lastLat.toDoubleOrNull()
     private var posLon: Double? = prefs.lastLon.toDoubleOrNull()
     private var posAcc: Float = prefs.lastAcc
     private var posLabel: String = prefs.posLabel
 
-    private fun label(t: String, top: Int = 16, size: Float = 12f, color: Int = R.color.fg_muted) = TextView(activity).apply {
-        text = t; textSize = size; setTextColor(c(color))
-        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(top) }
-    }
-
-    private fun field(hint: String, value: String, type: Int = InputType.TYPE_CLASS_TEXT) = EditText(activity).apply {
-        setText(value); this.hint = hint; textSize = 14f; setSingleLine(true); inputType = type
-        setTextColor(c(R.color.fg_primary)); setHintTextColor(c(R.color.fg_muted))
-        setBackgroundResource(R.drawable.bg_dialog_input); setPadding(dp(10), 0, dp(10), 0)
-        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(42)).apply { topMargin = dp(6) }
-    }
-
-    private fun button(t: String, onClick: () -> Unit) = Button(activity).apply {
-        text = t; isAllCaps = false; textSize = 13f; setTextColor(c(R.color.fg_primary))
-        setBackgroundResource(R.drawable.bg_pill); setPadding(dp(14), 0, dp(14), 0)
-        setOnClickListener { onClick() }
-    }
-
-    private fun radio(t: String, id: Int) = RadioButton(activity).apply {
-        text = t; this.id = id; textSize = 13f; setTextColor(c(R.color.fg_soft))
-    }
-
     private fun deviceInfo(): Pair<Double, Boolean> {
         val am = activity.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-        val mi = ActivityManager.MemoryInfo(); am.getMemoryInfo(mi)
+        val mi = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(mi)
         val gb = mi.totalMem / 1024.0 / 1024.0 / 1024.0
         val is64 = Build.SUPPORTED_64_BIT_ABIS.isNotEmpty()
         return gb to is64
     }
 
     private fun posText(): String {
-        val la = posLat; val lo = posLon
+        val la = posLat
+        val lo = posLon
         if (la == null || lo == null) return "Position: not set"
-        val acc = if (posAcc > 0) String.format(Locale.US, " ±%.0f m", posAcc) else ""
-        return String.format(Locale.US, "Position: %.5f, %.5f%s", la, lo, acc) + if (posLabel.isNotBlank()) "\n$posLabel" else ""
+        val acc = if (posAcc > 0f) String.format(Locale.US, " ±%.0f m", posAcc) else ""
+        return String.format(Locale.US, "%.5f, %.5f%s", la, lo, acc) +
+            if (posLabel.isNotBlank()) " · $posLabel" else ""
     }
 
     fun show() {
-        val dialog = Dialog(activity, R.style.Theme_QuietPanel_Dialog)
-        val scroll = ScrollView(activity)
-        val col = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(18), dp(22), dp(22)); setBackgroundResource(R.drawable.bg_sheet) }
-        scroll.addView(col)
+        val sheet = PanelSheet.create(
+            context = activity,
+            cancelableOnTouchOutside = false
+        )
 
-        col.addView(label("Quiet Panel setup", 0, 20f, R.color.fg_primary))
-        col.addView(label("Set once per device. You can run it again from Settings.", 4))
-
-        // --- Polaris ---
-        col.addView(label("Polaris URL"))
-        val editUrl = field("http://ip-100-64-90-163.taild87668.ts.net:3030", prefs.serverUrl, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
-        col.addView(editUrl)
-        val testRes = label("", 4)
-        col.addView(button("Test connection") {
-            testRes.text = "Testing…"
-            repository.testConnectionAsync(editUrl.text.toString()) { ok, msg -> main.post { testRes.text = (if (ok) "✓ " else "✗ ") + msg } }
-        }.apply { layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(38)).apply { topMargin = dp(6) } })
-        col.addView(testRes)
-
-        // --- identity ---
-        col.addView(label("Device ID and room"))
-        val editId = field("Device ID, e.g. oneplus-6t", if (prefs.deviceId == "panel") "" else prefs.deviceId)
-        val editRoom = field("Room (Home Assistant area, optional), e.g. living_room", prefs.room)
-        col.addView(editId); col.addView(editRoom)
-
-        // --- profile ---
+        var step = 1
+        var selectedLang = prefs.language
+        var serverUrl = prefs.serverUrl
+        var deviceId = if (prefs.deviceId == "panel") "" else prefs.deviceId
+        var room = prefs.room
         val (gb, is64) = deviceInfo()
         val suggestLocal = gb >= 5.5 && is64
-        col.addView(label("Voice profile"))
-        col.addView(label(String.format(Locale.US, "This device: %.1f GB RAM, %s, Android %s → %s recommended",
-            gb, if (is64) "64-bit" else "32-bit", Build.VERSION.RELEASE, if (suggestLocal) "Local voice" else "Thin"), 2))
-        val rgProfile = RadioGroup(activity).apply { orientation = RadioGroup.VERTICAL }
-        rgProfile.addView(radio("Local voice: speech recognition and voice on this phone (fast). Polaris does the thinking.", 101))
-        rgProfile.addView(radio("Thin: Polaris does speech too (for weaker devices)", 102))
-        val curLocal = if (prefs.setupDone) prefs.profile == "local" else suggestLocal
-        rgProfile.check(if (curLocal) 101 else 102)
-        col.addView(rgProfile)
+        var selectedProfile = if (prefs.setupDone) prefs.profile else if (suggestLocal) "local" else "thin"
+        var fixedPos = prefs.fixedPosition
+        var selectedPace = prefs.walkPace
+        val pinnedStops = mutableSetOf<String>()
+        var discoveredStops = emptyList<JSONObject>()
+        var transitStatusMsg = ""
+        var transitLoaded = false
 
-        // --- language ---
-        col.addView(label("Voice language"))
-        val rgLang = RadioGroup(activity).apply { orientation = RadioGroup.HORIZONTAL }
-        rgLang.addView(radio("English", 401))
-        rgLang.addView(radio("Deutsch", 402))
-        rgLang.check(if (prefs.language == "de") 402 else 401)
-        col.addView(rgLang)
-
-        // --- position ---
-        col.addView(label("Panel position (used for departures, walk times and weather)"))
-        val rgPos = RadioGroup(activity).apply { orientation = RadioGroup.VERTICAL }
-        rgPos.addView(radio("Fixed: this panel stays here (most accurate, recommended for wall panels)", 201))
-        rgPos.addView(radio("Follow device: update from GPS/network (only accurate fixes are used)", 202))
-        rgPos.check(if (prefs.fixedPosition) 201 else 202)
-        col.addView(rgPos)
-        val posInfo = label(posText(), 6, 13f, R.color.fg_soft)
-        col.addView(posInfo)
-
-        val gpsRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) } }
-        val gpsStatus = label("", 0)
-        gpsRow.addView(button("Use GPS here now") {
-            val fine = ContextCompat.checkSelfPermission(activity, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-            if (!fine) {
-                ActivityCompat.requestPermissions(activity, arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), 43)
-                gpsStatus.text = "Allow precise location, then tap again"
-                return@button
+        val headerSubtitleTv: TextView
+        val headerRow = PanelSheet.header(
+            context = activity,
+            title = "Quiet Panel Setup",
+            subtitle = "Step 1 of 3 · Hub & Voice",
+            onClose = {
+                sheet.dismiss()
+                onDone()
             }
-            gpsStatus.text = "Searching… (best near a window, up to 45 s)"
-            location.bestFix(45_000L, { l -> main.post { gpsStatus.text = String.format(Locale.US, "±%.0f m (%s)…", l.accuracy, l.provider) } }) { l ->
+        )
+        headerSubtitleTv = (headerRow.getChildAt(0) as LinearLayout).getChildAt(1) as TextView
+        sheet.container.addView(headerRow)
+
+        // Step indicator strip
+        val stepStrip = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(12)
+            }
+        }
+        val stepPills = mutableListOf<TextView>()
+        val stepNames = listOf("1 · Hub", "2 · Location", "3 · Transit")
+        stepNames.forEachIndexed { idx, name ->
+            val tv = TextView(activity).apply {
+                text = name
+                textSize = 11.5f
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            stepPills.add(tv)
+            stepStrip.addView(tv, LinearLayout.LayoutParams(0, dp(30), 1f).apply {
+                if (idx < stepNames.lastIndex) marginEnd = dp(6)
+            })
+        }
+        sheet.container.addView(stepStrip)
+
+        val stepBody = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        sheet.container.addView(stepBody)
+
+        fun field(hint: String, value: String, type: Int = InputType.TYPE_CLASS_TEXT): EditText = EditText(activity).apply {
+            setText(value)
+            this.hint = hint
+            textSize = 13.5f
+            setSingleLine(true)
+            inputType = type
+            setTextColor(col(R.color.fg_primary))
+            setHintTextColor(col(R.color.fg_muted))
+            setBackgroundResource(R.drawable.bg_dialog_input)
+            setPadding(dp(10), 0, dp(10), 0)
+        }
+
+        fun bentoBox(): LinearLayout = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_tile)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(10)
+            }
+        }
+
+        lateinit var renderStep: () -> Unit
+
+        fun fetchStopsForStep3() {
+            val cleanUrl = serverUrl.trim().trimEnd('/')
+            if (cleanUrl.isBlank()) {
+                transitLoaded = true
+                discoveredStops = emptyList()
+                transitStatusMsg = "Enter a Polaris URL in Step 1 to auto-discover nearby stops."
+                if (step == 3) renderStep()
+                return
+            }
+            val prevUrl = prefs.serverUrl
+            val prevId = prefs.deviceId
+            val prevLat = prefs.lastLat
+            val prevLon = prefs.lastLon
+            val prevUseLoc = prefs.useLocation
+
+            prefs.serverUrl = cleanUrl
+            prefs.deviceId = deviceId.ifBlank { "panel" }
+            if (posLat != null && posLon != null) {
+                prefs.lastLat = posLat.toString()
+                prefs.lastLon = posLon.toString()
+                prefs.useLocation = true
+            }
+            transitLoaded = false
+            transitStatusMsg = "Discovering nearest stops…"
+            if (step == 3) renderStep()
+
+            repository.fetchTransitAsync { data ->
                 main.post {
-                    if (l == null) { gpsStatus.text = "No fix. Is location turned on?"; return@post }
-                    posLat = l.latitude; posLon = l.longitude; posAcc = l.accuracy; posLabel = "GPS fix"
-                    gpsStatus.text = if (l.accuracy <= 30f) "✓ Good fix" else "Fix is rough (±${l.accuracy.toInt()} m); an address may be better"
-                    posInfo.text = posText()
+                    // Restore persisted prefs until user taps Finish Setup
+                    prefs.serverUrl = prevUrl
+                    prefs.deviceId = prevId
+                    prefs.lastLat = prevLat
+                    prefs.lastLon = prevLon
+                    prefs.useLocation = prevUseLoc
+
+                    transitLoaded = true
+                    val nearby = data?.optJSONArray("nearby")
+                    val list = mutableListOf<JSONObject>()
+                    if (nearby != null) {
+                        for (i in 0 until nearby.length()) {
+                            val o = nearby.optJSONObject(i) ?: continue
+                            list.add(o)
+                            val key = o.optString("key", "")
+                            if (o.optBoolean("pinned", false) && key.isNotBlank()) {
+                                pinnedStops.add(key)
+                            }
+                        }
+                    }
+                    discoveredStops = list
+                    transitStatusMsg = when {
+                        data == null -> "Could not reach Polaris for stop discovery."
+                        list.isEmpty() -> "No nearby stops found for current position."
+                        else -> "${list.size} nearby stops found · tap to pin"
+                    }
+                    if (step == 3) renderStep()
                 }
             }
-        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(38)))
-        gpsRow.addView(gpsStatus.apply { setPadding(dp(10), 0, 0, 0) })
-        col.addView(gpsRow)
+        }
 
-        val editAddr = field("…or type an address, e.g. Paul-Gossen-Straße 10, Erlangen", "")
-        col.addView(editAddr)
-        val results = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        col.addView(button("Find address") {
-            results.removeAllViews(); results.addView(label("Searching…", 4))
-            repository.geocodeAsync(editAddr.text.toString(), editUrl.text.toString()) { list ->
-                main.post {
-                    results.removeAllViews()
-                    if (list.isEmpty()) results.addView(label("Nothing found (check the URL / spelling).", 4))
-                    list.forEach { (name, la, lo) ->
-                        results.addView(label("📍 $name", 6, 13f, R.color.fg_primary).apply {
-                            setPadding(0, dp(4), 0, dp(4))
+        renderStep = {
+            stepBody.removeAllViews()
+            headerSubtitleTv.text = when (step) {
+                1 -> "Step 1 of 3 · Hub & Language"
+                2 -> "Step 2 of 3 · Location Mode"
+                else -> "Step 3 of 3 · Transit & Pace"
+            }
+            stepPills.forEachIndexed { idx, tv ->
+                val active = (idx + 1) == step
+                tv.setBackgroundResource(if (active) R.drawable.bg_pill_active else R.drawable.bg_pill)
+                tv.setTextColor(col(if (active) R.color.accent else R.color.fg_muted))
+            }
+
+            when (step) {
+                1 -> {
+                    val langCard = bentoBox()
+                    langCard.addView(TextView(activity).apply {
+                        text = "Voice & Display Language"
+                        textSize = 12f
+                        setTextColor(col(R.color.fg_muted))
+                        setPadding(0, 0, 0, dp(6))
+                    })
+                    val langRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+                    val langOptions = listOf("English" to "en", "Deutsch" to "de")
+                    val langViews = mutableListOf<Pair<String, TextView>>()
+                    fun syncLang() {
+                        langViews.forEach { (code, tv) ->
+                            val active = code == selectedLang
+                            tv.setBackgroundResource(if (active) R.drawable.bg_pill_active else R.drawable.bg_pill)
+                            tv.setTextColor(col(if (active) R.color.accent else R.color.fg_soft))
+                        }
+                    }
+                    langOptions.forEachIndexed { idx, (label, code) ->
+                        val p = TextView(activity).apply {
+                            text = label
+                            textSize = 13f
+                            gravity = Gravity.CENTER
                             setOnClickListener {
-                                posLat = la; posLon = lo; posAcc = 0f; posLabel = name.take(80)
-                                posInfo.text = posText(); results.removeAllViews()
-                                rgPos.check(201)
+                                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                selectedLang = code
+                                syncLang()
                             }
+                        }
+                        langViews.add(code to p)
+                        langRow.addView(p, LinearLayout.LayoutParams(0, dp(36), 1f).apply {
+                            if (idx == 0) marginEnd = dp(8)
                         })
                     }
+                    syncLang()
+                    langCard.addView(langRow)
+                    stepBody.addView(langCard)
+
+                    val hubCard = bentoBox()
+                    hubCard.addView(TextView(activity).apply {
+                        text = "Polaris Hub URL"
+                        textSize = 12f
+                        setTextColor(col(R.color.fg_muted))
+                        setPadding(0, 0, 0, dp(6))
+                    })
+                    val urlRow = LinearLayout(activity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                    }
+                    val editUrl = field(
+                        "https://polaris.tailnet.ts.net",
+                        serverUrl,
+                        InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+                    ).apply {
+                        typeface = Typeface.MONOSPACE
+                    }
+                    val testRes = TextView(activity).apply {
+                        textSize = 11.5f
+                        typeface = Typeface.MONOSPACE
+                        setTextColor(col(R.color.fg_muted))
+                        visibility = View.GONE
+                        setPadding(0, dp(6), 0, 0)
+                    }
+                    val testBtn = PanelSheet.pill(activity, "Test", active = true) {
+                        testRes.visibility = View.VISIBLE
+                        testRes.setTextColor(col(R.color.fg_muted))
+                        testRes.text = "Testing…"
+                        repository.testConnectionAsync(editUrl.text.toString()) { ok, msg ->
+                            main.post {
+                                testRes.setTextColor(col(if (ok) R.color.emerald else R.color.danger_text))
+                                testRes.text = (if (ok) "✓ " else "✗ ") + msg
+                            }
+                        }
+                    }.apply {
+                        typeface = Typeface.DEFAULT_BOLD
+                        setPadding(dp(14), 0, dp(14), 0)
+                    }
+                    urlRow.addView(editUrl, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(8) })
+                    urlRow.addView(testBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)))
+                    hubCard.addView(urlRow)
+                    hubCard.addView(testRes)
+
+                    hubCard.addView(TextView(activity).apply {
+                        text = "Device ID & Room"
+                        textSize = 12f
+                        setTextColor(col(R.color.fg_muted))
+                        setPadding(0, dp(10), 0, dp(6))
+                    })
+                    val idRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+                    val editId = field("Device ID (e.g. oneplus-6t)", deviceId)
+                    val editRoom = field("Room (optional)", room)
+                    idRow.addView(editId, LinearLayout.LayoutParams(0, dp(40), 1.15f).apply { marginEnd = dp(6) })
+                    idRow.addView(editRoom, LinearLayout.LayoutParams(0, dp(40), 1f))
+                    hubCard.addView(idRow)
+
+                    hubCard.addView(TextView(activity).apply {
+                        text = String.format(
+                            Locale.US,
+                            "Voice Profile (%.1f GB RAM · %s)",
+                            gb,
+                            if (suggestLocal) "Local recommended" else "Thin recommended"
+                        )
+                        textSize = 11.5f
+                        setTextColor(col(R.color.fg_muted))
+                        setPadding(0, dp(10), 0, dp(6))
+                    })
+                    val profRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+                    val profOpts = listOf("Local voice" to "local", "Thin (Polaris)" to "thin")
+                    val profViews = mutableListOf<Pair<String, TextView>>()
+                    fun syncProf() {
+                        profViews.forEach { (p, tv) ->
+                            val active = p == selectedProfile
+                            tv.setBackgroundResource(if (active) R.drawable.bg_pill_active else R.drawable.bg_pill)
+                            tv.setTextColor(col(if (active) R.color.accent else R.color.fg_soft))
+                        }
+                    }
+                    profOpts.forEachIndexed { idx, (label, key) ->
+                        val tv = TextView(activity).apply {
+                            text = label
+                            textSize = 12.5f
+                            gravity = Gravity.CENTER
+                            setOnClickListener {
+                                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                selectedProfile = key
+                                syncProf()
+                            }
+                        }
+                        profViews.add(key to tv)
+                        profRow.addView(tv, LinearLayout.LayoutParams(0, dp(34), 1f).apply {
+                            if (idx == 0) marginEnd = dp(8)
+                        })
+                    }
+                    syncProf()
+                    hubCard.addView(profRow)
+                    stepBody.addView(hubCard)
+
+                    val errTv = TextView(activity).apply {
+                        textSize = 12f
+                        setTextColor(col(R.color.danger_text))
+                        visibility = View.GONE
+                        setPadding(0, 0, 0, dp(8))
+                    }
+                    stepBody.addView(errTv)
+
+                    val footer = LinearLayout(activity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.END
+                    }
+                    footer.addView(
+                        PanelSheet.pill(activity, "Later", active = false) {
+                            sheet.dismiss()
+                            onDone()
+                        }.apply { setPadding(dp(16), 0, dp(16), 0) },
+                        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(38)).apply { marginEnd = dp(8) }
+                    )
+                    footer.addView(
+                        PanelSheet.pill(activity, "Next ›", active = true) {
+                            val u = editUrl.text.toString().trim()
+                            val d = editId.text.toString().trim()
+                            if (d.isBlank()) {
+                                errTv.text = "Device ID is required (e.g. living-panel)"
+                                errTv.visibility = View.VISIBLE
+                                return@pill
+                            }
+                            serverUrl = u
+                            deviceId = d
+                            room = editRoom.text.toString().trim()
+                            step = 2
+                            renderStep()
+                        }.apply {
+                            typeface = Typeface.DEFAULT_BOLD
+                            setPadding(dp(20), 0, dp(20), 0)
+                        },
+                        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(38))
+                    )
+                    stepBody.addView(footer)
+                }
+
+                2 -> {
+                    val locCard = bentoBox()
+                    locCard.addView(TextView(activity).apply {
+                        text = "Location Mode"
+                        textSize = 12f
+                        setTextColor(col(R.color.fg_muted))
+                        setPadding(0, 0, 0, dp(6))
+                    })
+                    val modeRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+                    val modeOpts = listOf("Use GPS / Network" to false, "Fixed Location" to true)
+                    val modeViews = mutableListOf<Pair<Boolean, TextView>>()
+                    fun syncMode() {
+                        modeViews.forEach { (isFixed, tv) ->
+                            val active = isFixed == fixedPos
+                            tv.setBackgroundResource(if (active) R.drawable.bg_pill_active else R.drawable.bg_pill)
+                            tv.setTextColor(col(if (active) R.color.accent else R.color.fg_soft))
+                        }
+                    }
+                    modeOpts.forEachIndexed { idx, (label, isFixed) ->
+                        val tv = TextView(activity).apply {
+                            text = label
+                            textSize = 12.5f
+                            gravity = Gravity.CENTER
+                            setOnClickListener {
+                                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                fixedPos = isFixed
+                                syncMode()
+                            }
+                        }
+                        modeViews.add(isFixed to tv)
+                        modeRow.addView(tv, LinearLayout.LayoutParams(0, dp(36), 1f).apply {
+                            if (idx == 0) marginEnd = dp(8)
+                        })
+                    }
+                    syncMode()
+                    locCard.addView(modeRow)
+
+                    val posInfo = TextView(activity).apply {
+                        text = posText()
+                        textSize = 12.5f
+                        typeface = Typeface.MONOSPACE
+                        setTextColor(col(R.color.fg_soft))
+                        setBackgroundResource(R.drawable.bg_callout)
+                        setPadding(dp(10), dp(8), dp(10), dp(8))
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply {
+                            topMargin = dp(10)
+                        }
+                    }
+                    locCard.addView(posInfo)
+
+                    val gpsStatus = TextView(activity).apply {
+                        textSize = 11.5f
+                        setTextColor(col(R.color.fg_muted))
+                        visibility = View.GONE
+                        setPadding(0, dp(6), 0, 0)
+                    }
+                    locCard.addView(
+                        PanelSheet.pill(activity, "Use GPS here now", active = false) {
+                            val fine = ContextCompat.checkSelfPermission(activity, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                            if (!fine) {
+                                ActivityCompat.requestPermissions(
+                                    activity,
+                                    arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+                                    43
+                                )
+                                gpsStatus.text = "Allow location permission, then tap again."
+                                gpsStatus.visibility = View.VISIBLE
+                                return@pill
+                            }
+                            gpsStatus.text = "Searching for GPS/network fix…"
+                            gpsStatus.visibility = View.VISIBLE
+                            location.bestFix(45_000L, { l ->
+                                main.post { gpsStatus.text = String.format(Locale.US, "±%.0f m (%s)…", l.accuracy, l.provider) }
+                            }) { l ->
+                                main.post {
+                                    if (l == null) {
+                                        gpsStatus.text = "No fix yet. Turn on location or search an address below."
+                                        return@post
+                                    }
+                                    posLat = l.latitude
+                                    posLon = l.longitude
+                                    posAcc = l.accuracy
+                                    posLabel = "GPS fix"
+                                    gpsStatus.text = if (l.accuracy <= 30f) "✓ Good GPS fix" else "Fix ±${l.accuracy.toInt()} m"
+                                    posInfo.text = posText()
+                                }
+                            }
+                        }.apply {
+                            layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                dp(36)
+                            ).apply {
+                                topMargin = dp(10)
+                            }
+                        }
+                    )
+                    locCard.addView(gpsStatus)
+
+                    locCard.addView(TextView(activity).apply {
+                        text = "Fixed Location Address"
+                        textSize = 12f
+                        setTextColor(col(R.color.fg_muted))
+                        setPadding(0, dp(10), 0, dp(6))
+                    })
+                    val addrRow = LinearLayout(activity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                    }
+                    val editAddr = field("Street & city (e.g. Paul-Gossen-Str. 10, Erlangen)", "")
+                    val resultsBox = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+                    val searchBtn = PanelSheet.pill(activity, "Search", active = true) {
+                        resultsBox.removeAllViews()
+                        resultsBox.addView(TextView(activity).apply {
+                            text = "Searching…"
+                            textSize = 12f
+                            setTextColor(col(R.color.fg_muted))
+                            setPadding(0, dp(6), 0, 0)
+                        })
+                        repository.geocodeAsync(editAddr.text.toString(), serverUrl) { list ->
+                            main.post {
+                                resultsBox.removeAllViews()
+                                if (list.isEmpty()) {
+                                    resultsBox.addView(TextView(activity).apply {
+                                        text = "No address matches found (Polaris required for address lookup)."
+                                        textSize = 12f
+                                        setTextColor(col(R.color.fg_muted))
+                                        setPadding(0, dp(6), 0, 0)
+                                    })
+                                } else {
+                                    list.take(4).forEach { (name, la, lo) ->
+                                        resultsBox.addView(TextView(activity).apply {
+                                            text = name
+                                            textSize = 12.5f
+                                            setTextColor(col(R.color.fg_primary))
+                                            setBackgroundResource(R.drawable.bg_callout)
+                                            setPadding(dp(10), dp(8), dp(10), dp(8))
+                                            layoutParams = LinearLayout.LayoutParams(
+                                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                                LinearLayout.LayoutParams.WRAP_CONTENT
+                                            ).apply { topMargin = dp(6) }
+                                            setOnClickListener {
+                                                posLat = la
+                                                posLon = lo
+                                                posAcc = 0f
+                                                posLabel = name.take(80)
+                                                fixedPos = true
+                                                syncMode()
+                                                posInfo.text = posText()
+                                                resultsBox.removeAllViews()
+                                            }
+                                        })
+                                    }
+                                }
+                            }
+                        }
+                    }.apply {
+                        typeface = Typeface.DEFAULT_BOLD
+                        setPadding(dp(14), 0, dp(14), 0)
+                    }
+                    addrRow.addView(editAddr, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(8) })
+                    addrRow.addView(searchBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)))
+                    locCard.addView(addrRow)
+                    locCard.addView(resultsBox)
+                    stepBody.addView(locCard)
+
+                    val errTv = TextView(activity).apply {
+                        textSize = 12f
+                        setTextColor(col(R.color.danger_text))
+                        visibility = View.GONE
+                        setPadding(0, 0, 0, dp(8))
+                    }
+                    stepBody.addView(errTv)
+
+                    val footer = LinearLayout(activity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.END
+                    }
+                    footer.addView(
+                        PanelSheet.pill(activity, "‹ Back", active = false) {
+                            step = 1
+                            renderStep()
+                        }.apply { setPadding(dp(16), 0, dp(16), 0) },
+                        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(38)).apply { marginEnd = dp(8) }
+                    )
+                    footer.addView(
+                        PanelSheet.pill(activity, "Next ›", active = true) {
+                            if (fixedPos && (posLat == null || posLon == null)) {
+                                errTv.text = "Set a fixed address/GPS fix or choose Use GPS / Network."
+                                errTv.visibility = View.VISIBLE
+                                return@pill
+                            }
+                            step = 3
+                            fetchStopsForStep3()
+                        }.apply {
+                            typeface = Typeface.DEFAULT_BOLD
+                            setPadding(dp(20), 0, dp(20), 0)
+                        },
+                        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(38))
+                    )
+                    stepBody.addView(footer)
+                }
+
+                else -> {
+                    val transitCard = bentoBox()
+                    val headRow = LinearLayout(activity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(0, 0, 0, dp(8))
+                    }
+                    headRow.addView(TextView(activity).apply {
+                        text = if (transitStatusMsg.isNotBlank()) transitStatusMsg else "Nearby Transit Stops"
+                        textSize = 12f
+                        setTextColor(col(R.color.fg_muted))
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    })
+                    headRow.addView(PanelSheet.iconButton(activity, R.drawable.ic_reload, "Refresh stops") {
+                        fetchStopsForStep3()
+                    }, LinearLayout.LayoutParams(dp(34), dp(32)))
+                    transitCard.addView(headRow)
+
+                    if (!transitLoaded) {
+                        transitCard.addView(TextView(activity).apply {
+                            text = "Scanning nearby stops…"
+                            textSize = 13f
+                            setTextColor(col(R.color.fg_soft))
+                            setPadding(0, dp(4), 0, dp(4))
+                        })
+                    } else if (discoveredStops.isEmpty()) {
+                        transitCard.addView(TextView(activity).apply {
+                            text = "You can pin stops anytime from the live Departures board."
+                            textSize = 12.5f
+                            setTextColor(col(R.color.fg_soft))
+                            setPadding(0, dp(4), 0, dp(4))
+                        })
+                    } else {
+                        discoveredStops.take(6).forEachIndexed { idx, s ->
+                            val key = s.optString("key", "")
+                            val name = s.optString("name", key)
+                            val walkMin = s.optInt("walk_min", 0)
+                            val checked = key in pinnedStops
+
+                            val stopRow = LinearLayout(activity).apply {
+                                orientation = LinearLayout.HORIZONTAL
+                                gravity = Gravity.CENTER_VERTICAL
+                                setBackgroundResource(R.drawable.bg_callout)
+                                setPadding(dp(10), dp(8), dp(10), dp(8))
+                                layoutParams = LinearLayout.LayoutParams(
+                                    LinearLayout.LayoutParams.MATCH_PARENT,
+                                    LinearLayout.LayoutParams.WRAP_CONTENT
+                                ).apply {
+                                    if (idx < minOf(discoveredStops.size, 6) - 1) bottomMargin = dp(6)
+                                }
+                            }
+
+                            val box = FrameLayout(activity).apply {
+                                layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(10) }
+                            }
+                            val checkImg = ImageView(activity).apply {
+                                setImageResource(R.drawable.ic_check)
+                                setPadding(dp(3), dp(3), dp(3), dp(3))
+                            }
+                            box.addView(checkImg)
+
+                            fun syncBox(isPinned: Boolean) {
+                                box.background = GradientDrawable().apply {
+                                    cornerRadius = dp(5).toFloat()
+                                    if (isPinned) {
+                                        setColor(col(R.color.accent))
+                                        setStroke(dp(1), col(R.color.accent))
+                                    } else {
+                                        setColor(0x00000000)
+                                        setStroke(dp(1), col(R.color.fg_muted))
+                                    }
+                                }
+                                checkImg.visibility = if (isPinned) View.VISIBLE else View.INVISIBLE
+                                ImageViewCompat.setImageTintList(checkImg, ColorStateList.valueOf(col(R.color.bg_day)))
+                            }
+                            syncBox(checked)
+
+                            stopRow.addView(box)
+                            stopRow.addView(TextView(activity).apply {
+                                text = name
+                                textSize = 13f
+                                setTextColor(col(R.color.fg_primary))
+                                maxLines = 1
+                                ellipsize = TextUtils.TruncateAt.END
+                                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                            })
+                            if (walkMin > 0) {
+                                stopRow.addView(TextView(activity).apply {
+                                    text = "${walkMin}m"
+                                    textSize = 11.5f
+                                    typeface = Typeface.MONOSPACE
+                                    setTextColor(col(R.color.fg_muted))
+                                })
+                            }
+                            stopRow.setOnClickListener {
+                                if (key.isBlank()) return@setOnClickListener
+                                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                val next = key !in pinnedStops
+                                if (next) pinnedStops.add(key) else pinnedStops.remove(key)
+                                syncBox(next)
+                            }
+                            transitCard.addView(stopRow)
+                        }
+                    }
+
+                    transitCard.addView(TextView(activity).apply {
+                        text = "Walking Pace"
+                        textSize = 12f
+                        setTextColor(col(R.color.fg_muted))
+                        setPadding(0, dp(12), 0, dp(6))
+                    })
+                    val paceRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+                    val paceOpts = listOf("Relaxed" to "relaxed", "Normal" to "normal", "Brisk" to "brisk")
+                    val paceViews = mutableListOf<Pair<String, TextView>>()
+                    fun syncPace() {
+                        paceViews.forEach { (key, tv) ->
+                            val active = key == selectedPace
+                            tv.setBackgroundResource(if (active) R.drawable.bg_pill_active else R.drawable.bg_pill)
+                            tv.setTextColor(col(if (active) R.color.accent else R.color.fg_soft))
+                        }
+                    }
+                    paceOpts.forEachIndexed { idx, (label, key) ->
+                        val tv = TextView(activity).apply {
+                            text = label
+                            textSize = 12f
+                            gravity = Gravity.CENTER
+                            setOnClickListener {
+                                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                selectedPace = key
+                                syncPace()
+                            }
+                        }
+                        paceViews.add(key to tv)
+                        paceRow.addView(tv, LinearLayout.LayoutParams(0, dp(34), 1f).apply {
+                            if (idx < paceOpts.lastIndex) marginEnd = dp(6)
+                        })
+                    }
+                    syncPace()
+                    transitCard.addView(paceRow)
+                    stepBody.addView(transitCard)
+
+                    val footer = LinearLayout(activity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.END
+                    }
+                    footer.addView(
+                        PanelSheet.pill(activity, "‹ Back", active = false) {
+                            step = 2
+                            renderStep()
+                        }.apply { setPadding(dp(16), 0, dp(16), 0) },
+                        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(38)).apply { marginEnd = dp(8) }
+                    )
+                    footer.addView(
+                        PanelSheet.pill(activity, "Finish Setup", active = true) {
+                            prefs.serverUrl = serverUrl
+                            prefs.deviceId = deviceId.ifBlank { "panel" }
+                            prefs.room = room
+                            prefs.profile = selectedProfile
+                            prefs.language = selectedLang
+                            prefs.fixedPosition = fixedPos
+                            prefs.useLocation = true
+                            prefs.walkPace = selectedPace
+
+                            val body = JSONObject()
+                                .put("profile", prefs.profile)
+                                .put("room", prefs.room)
+                                .put("lang", prefs.language)
+                                .put("pace", prefs.walkPace)
+                            if (pinnedStops.isNotEmpty()) {
+                                body.put("pins", JSONArray(pinnedStops.toList()))
+                            }
+                            val la = posLat
+                            val lo = posLon
+                            if (fixedPos && la != null && lo != null) {
+                                location.storeFixed(la, lo, posAcc, posLabel)
+                                body.put(
+                                    "position",
+                                    JSONObject()
+                                        .put("lat", la)
+                                        .put("lon", lo)
+                                        .put("acc", posAcc.toDouble())
+                                        .put("fixed", true)
+                                        .put("label", posLabel)
+                                )
+                            } else {
+                                body.put("position", JSONObject.NULL)
+                            }
+                            prefs.setupDone = true
+                            repository.setDevicePrefsAsync(body)
+                            sheet.dismiss()
+                            onDone()
+                        }.apply {
+                            typeface = Typeface.DEFAULT_BOLD
+                            setPadding(dp(20), 0, dp(20), 0)
+                        },
+                        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(38))
+                    )
+                    stepBody.addView(footer)
                 }
             }
-        }.apply { layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(38)).apply { topMargin = dp(6) } })
-        col.addView(results)
-
-        // --- actions ---
-        val actions = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(20) } }
-        val err = label("", 0, 12f, R.color.danger_text)
-        actions.addView(button("Later") { dialog.dismiss(); onDone() }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)).apply { marginEnd = dp(8) })
-        actions.addView(button("Save") {
-            if (editUrl.text.isBlank()) { err.text = "Polaris URL is needed"; return@button }
-            if (editId.text.isBlank()) { err.text = "Device ID is needed"; return@button }
-            val fixed = rgPos.checkedRadioButtonId == 201
-            if (fixed && (posLat == null || posLon == null)) { err.text = "Set the position (GPS or address) or choose Follow device"; return@button }
-            prefs.serverUrl = editUrl.text.toString()
-            prefs.deviceId = editId.text.toString()
-            prefs.room = editRoom.text.toString()
-            prefs.profile = if (rgProfile.checkedRadioButtonId == 101) "local" else "thin"
-            prefs.language = if (rgLang.checkedRadioButtonId == 402) "de" else "en"
-            prefs.fixedPosition = fixed
-            prefs.useLocation = true
-            val body = JSONObject().put("profile", prefs.profile).put("room", prefs.room).put("lang", prefs.language)
-            val la = posLat; val lo = posLon
-            if (fixed && la != null && lo != null) {
-                location.storeFixed(la, lo, posAcc, posLabel)
-                body.put("position", JSONObject().put("lat", la).put("lon", lo).put("acc", posAcc.toDouble()).put("fixed", true).put("label", posLabel))
-            } else {
-                body.put("position", JSONObject.NULL)
-            }
-            prefs.setupDone = true
-            repository.setDevicePrefsAsync(body)
-            dialog.dismiss()
-            onDone()
-        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)))
-        col.addView(err)
-        col.addView(actions)
-
-        dialog.setContentView(scroll)
-        dialog.setCancelable(false)
-        dialog.window?.apply {
-            setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
-            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
-        dialog.show()
-        scroll.visibility = View.VISIBLE
+
+        renderStep()
+        sheet.dialog.show()
     }
 }

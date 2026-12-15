@@ -17,6 +17,7 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
     private val voiceExecutor = Executors.newSingleThreadExecutor()
     private val transitExecutor = Executors.newSingleThreadExecutor()
     private val slowClient = client.newBuilder().readTimeout(90, TimeUnit.SECONDS).writeTimeout(30, TimeUnit.SECONDS).build()
+    private val geoClient = client.newBuilder().callTimeout(4, TimeUnit.SECONDS).readTimeout(4, TimeUnit.SECONDS).build()
     private val cacheDir: File = context.cacheDir
     val appVersion: String = try {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: ""
@@ -52,7 +53,26 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
                     client.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
                         val body = resp.body?.string().orEmpty()
-                        val parsed = PanelJsonParser.parsePolarisSummary(body)
+                        var parsed = PanelJsonParser.parsePolarisSummary(body)
+                        val pLat = if (prefs.useLocation) prefs.lastLat.toDoubleOrNull() else null
+                        val pLon = if (prefs.useLocation) prefs.lastLon.toDoubleOrNull() else null
+                        if (pLat != null && pLon != null) {
+                            val wxLat = parsed.weather?.latitude
+                            val wxLon = parsed.weather?.longitude
+                            val wxMismatch = wxLat == null || wxLon == null ||
+                                com.quietpanel.app.voice.LocationHelper.distanceMeters(pLat, pLon, wxLat, wxLon) > 3000.0
+                            val cityStuck = parsed.city.equals("Local", true) ||
+                                (parsed.city.equals("Munich", true) &&
+                                    com.quietpanel.app.voice.LocationHelper.distanceMeters(pLat, pLon, 48.137, 11.575) > 3000.0)
+                            if (wxMismatch || cityStuck) {
+                                val localCity = resolveLocalitySync(pLat, pLon)
+                                val localWx = if (wxMismatch) fetchOpenMeteoCoordsSync(pLat, pLon) else null
+                                parsed = parsed.copy(
+                                    city = localCity.ifBlank { parsed.city },
+                                    weather = localWx ?: parsed.weather
+                                )
+                            }
+                        }
                         prefs.cachedPolarisJson = body
                         prefs.cachedPolarisTs = System.currentTimeMillis()
                         callback(FetchOutcome(parsed, null, System.currentTimeMillis() - start))
@@ -551,9 +571,7 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
         }
     }
 
-    private fun fetchOpenMeteoSync(): PanelSummary? {
-        val lat = prefs.standaloneLat.toDoubleOrNull() ?: 48.1351
-        val lon = prefs.standaloneLon.toDoubleOrNull() ?: 11.5820
+    private fun fetchOpenMeteoCoordsSync(lat: Double, lon: Double): WeatherData? {
         val url = "https://api.open-meteo.com/v1/forecast" +
             "?latitude=$lat&longitude=$lon" +
             "&current=temperature_2m,apparent_temperature,is_day,weather_code,wind_speed_10m" +
@@ -563,16 +581,88 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
         return try {
             val req = Request.Builder().url(url).build()
             client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    null
-                } else {
+                if (!resp.isSuccessful) null
+                else {
                     val body = resp.body?.string().orEmpty()
-                    PanelJsonParser.parseOpenMeteoWeather(body, prefs.standaloneCity)
+                    PanelJsonParser.parseWeatherObject(JSONObject(body))
                 }
             }
         } catch (_: Exception) {
             null
         }
+    }
+
+    private fun resolveLocalitySync(lat: Double, lon: Double): String {
+        val cLat = prefs.cachedGeoLat.toDoubleOrNull()
+        val cLon = prefs.cachedGeoLon.toDoubleOrNull()
+        if (prefs.cachedGeoCity.isNotBlank() && cLat != null && cLon != null &&
+            com.quietpanel.app.voice.LocationHelper.distanceMeters(lat, lon, cLat, cLon) <= 400.0
+        ) {
+            return prefs.cachedGeoCity
+        }
+
+        var resolved = ""
+        try {
+            val url = "https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=$lat&lon=$lon&zoom=14&accept-language=${enc(prefs.language)}"
+            val req = Request.Builder().url(url).header("User-Agent", "QuietPanel/2.7").build()
+            geoClient.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val addr = JSONObject(resp.body?.string().orEmpty()).optJSONObject("address")
+                    if (addr != null) {
+                        val city = addr.optString("city", "")
+                            .ifBlank { addr.optString("town", "") }
+                            .ifBlank { addr.optString("village", "") }
+                            .ifBlank { addr.optString("municipality", "") }
+                            .trim()
+                        val suburb = addr.optString("suburb", "")
+                            .ifBlank { addr.optString("city_district", "") }
+                            .ifBlank { addr.optString("quarter", "") }
+                            .trim()
+                        resolved = when {
+                            suburb.isNotBlank() && city.isNotBlank() && !suburb.equals(city, true) ->
+                                if ("$suburb, $city".length <= 24) "$suburb, $city" else suburb
+                            city.isNotBlank() -> city
+                            else -> suburb
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        if (resolved.isBlank()) {
+            val labelFallback = prefs.posLabel.split(',').map { it.trim() }.firstOrNull { seg ->
+                seg.isNotBlank() && !seg.equals("GPS fix", true) && !seg.all { ch -> ch.isDigit() || ch == ' ' }
+            }
+            if (!labelFallback.isNullOrBlank()) resolved = labelFallback.take(24)
+        }
+
+        if (resolved.isNotBlank()) {
+            prefs.cachedGeoCity = resolved
+            prefs.cachedGeoLat = lat.toString()
+            prefs.cachedGeoLon = lon.toString()
+            prefs.standaloneCity = resolved
+        }
+        return resolved
+    }
+
+    private fun fetchOpenMeteoSync(): PanelSummary? {
+        val pLat = if (prefs.useLocation) prefs.lastLat.toDoubleOrNull() else null
+        val pLon = if (prefs.useLocation) prefs.lastLon.toDoubleOrNull() else null
+        val lat = pLat ?: prefs.standaloneLat.toDoubleOrNull() ?: 48.1351
+        val lon = pLon ?: prefs.standaloneLon.toDoubleOrNull() ?: 11.5820
+        val wx = fetchOpenMeteoCoordsSync(lat, lon) ?: return null
+        val city = if (pLat != null && pLon != null) {
+            resolveLocalitySync(pLat, pLon).ifBlank { prefs.standaloneCity }
+        } else {
+            prefs.standaloneCity
+        }
+        return PanelSummary(
+            city = city.ifBlank { "Local" },
+            weather = wx,
+            fetchedAtMs = System.currentTimeMillis(),
+            source = DataSource.OPEN_METEO
+        )
     }
 
     private fun normalizeUrl(raw: String): String {

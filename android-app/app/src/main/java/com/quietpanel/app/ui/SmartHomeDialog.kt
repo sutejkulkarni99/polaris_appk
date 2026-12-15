@@ -1,6 +1,5 @@
 package com.quietpanel.app.ui
 
-import android.app.Dialog
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Typeface
@@ -9,20 +8,18 @@ import android.os.Looper
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
-import android.view.LayoutInflater
 import android.view.View
-import android.view.WindowManager
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.ContextCompat
+import androidx.core.widget.ImageViewCompat
 import com.quietpanel.app.R
 import com.quietpanel.app.data.PanelAction
 import com.quietpanel.app.data.PanelRepository
 import com.quietpanel.app.data.SmartDevice
-import com.quietpanel.app.databinding.DialogSmartHomeBinding
 
 class SmartHomeDialog(
     private val context: Context,
@@ -32,29 +29,38 @@ class SmartHomeDialog(
     private val onDismissed: () -> Unit = {}
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var activeDialog: Dialog? = null
-    private val autoCloseRunnable = Runnable { activeDialog?.dismiss() }
+    private var activeSheet: PanelSheet.SheetHandle? = null
 
-    private fun armAutoClose() {
-        mainHandler.removeCallbacks(autoCloseRunnable)
-        mainHandler.postDelayed(autoCloseRunnable, 20_000L)
-    }
+    private fun dp(v: Int): Int = PanelSheet.dp(context, v)
+    private fun col(id: Int): Int = ContextCompat.getColor(context, id)
 
     fun show(devices: List<SmartDevice>, actions: List<PanelAction> = emptyList()) {
-        val b = DialogSmartHomeBinding.inflate(LayoutInflater.from(context))
-        val dialog = Dialog(context, R.style.Theme_QuietPanel_Dialog).apply {
-            setContentView(b.root)
-            setCanceledOnTouchOutside(true)
-            window?.apply {
-                setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT)
-                setGravity(Gravity.TOP)
-            }
-        }
-        activeDialog = dialog
-
+        activeSheet?.dismiss()
         var navigatingBack = false
-        val density = context.resources.displayMetrics.density
-        fun dp(v: Int): Int = (v * density).toInt()
+
+        val sheet = PanelSheet.create(
+            context = context,
+            autoCloseMs = 20_000L,
+            onDismissed = {
+                activeSheet = null
+                if (!navigatingBack) onDismissed()
+            }
+        )
+        activeSheet = sheet
+
+        sheet.container.addView(
+            PanelSheet.header(
+                context = context,
+                title = "Smart Home",
+                subtitle = "2-Column Control",
+                onBack = {
+                    navigatingBack = true
+                    sheet.dismiss()
+                    onBackToControls()
+                },
+                onClose = { sheet.dismiss() }
+            )
+        )
 
         val currentDevices = devices.ifEmpty {
             listOf(
@@ -63,35 +69,108 @@ class SmartHomeDialog(
             )
         }.toMutableList()
 
-        b.homeDevicesContainer.orientation = LinearLayout.VERTICAL
-
         fun deviceSubtitle(device: SmartDevice): String {
-            return if (device.isOn && device.brightness != null) {
-                "On · ${device.brightness}%"
-            } else {
-                device.subtitle
+            return when {
+                !device.interactive -> device.subtitle
+                device.isOn && device.brightness != null -> "On · ${device.brightness}%"
+                device.isOn -> "On"
+                else -> "Off"
             }
         }
 
-        fun sendUpdate(device: SmartDevice, on: Boolean? = null, brightness: Int? = null, preset: String? = null) {
+        fun sendUpdate(
+            device: SmartDevice,
+            on: Boolean? = null,
+            brightness: Int? = null,
+            preset: String? = null,
+            refreshAfter: Boolean = true
+        ) {
             repository.setSmartDeviceAsync(device, on = on, brightness = brightness, preset = preset) { ok, err ->
                 mainHandler.post {
-                    if (ok) {
+                    if (ok && refreshAfter) {
                         onRefreshNeeded()
-                    } else if (!err.isNullOrBlank()) {
+                    } else if (!ok && !err.isNullOrBlank()) {
                         Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
                     }
                 }
             }
         }
 
+        val devicesContainer = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
         lateinit var renderGrid: () -> Unit
+
+        // Top quick scene strip
+        val sceneStrip = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(10)
+            }
+        }
+
+        fun applyGroupScene(on: Boolean, brightness: Int?, preset: String?) {
+            sheet.armAutoClose()
+            var anySent = false
+            for (i in currentDevices.indices) {
+                val dev = currentDevices[i]
+                if (!dev.interactive) continue
+                anySent = true
+                val nextBri = if (on && (dev.supportsDim || dev.brightness != null)) {
+                    brightness ?: dev.brightness ?: 100
+                } else {
+                    dev.brightness
+                }
+                val nextSub = when {
+                    !on -> "Off"
+                    nextBri != null -> "On · $nextBri%"
+                    else -> "On"
+                }
+                currentDevices[i] = dev.copy(isOn = on, brightness = nextBri, subtitle = nextSub)
+                sendUpdate(
+                    device = dev,
+                    on = on,
+                    brightness = if (on && (dev.supportsDim || dev.brightness != null)) brightness else null,
+                    preset = if (on && dev.supportsColorTemp) preset else null,
+                    refreshAfter = (i == currentDevices.lastIndex)
+                )
+            }
+            if (anySent) {
+                renderGrid()
+            } else {
+                Toast.makeText(context, "Connect Polaris with smart-home endpoints to control bulbs", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        val scenes = listOf(
+            Triple("All Off", false, Pair<Int?, String?>(null, null)),
+            Triple("Daytime", true, Pair<Int?, String?>(100, "day")),
+            Triple("Evening", true, Pair<Int?, String?>(40, "warm"))
+        )
+        scenes.forEachIndexed { idx, (label, targetOn, opts) ->
+            val pill = PanelSheet.pill(context, label, active = false) {
+                applyGroupScene(targetOn, opts.first, opts.second)
+            }.apply {
+                textSize = 12f
+                layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f).apply {
+                    if (idx < scenes.lastIndex) marginEnd = dp(8)
+                }
+            }
+            sceneStrip.addView(pill)
+        }
+        sheet.container.addView(sceneStrip)
+        sheet.container.addView(devicesContainer)
+
         renderGrid = {
-            b.homeDevicesContainer.removeAllViews()
-            val accentColor = ContextCompat.getColor(context, R.color.accent)
-            val mutedColor = ContextCompat.getColor(context, R.color.fg_muted)
-            val primaryColor = ContextCompat.getColor(context, R.color.fg_primary)
-            val softColor = ContextCompat.getColor(context, R.color.fg_soft)
+            devicesContainer.removeAllViews()
+            val accentColor = col(R.color.accent)
+            val mutedColor = col(R.color.fg_muted)
+            val primaryColor = col(R.color.fg_primary)
+            val softColor = col(R.color.fg_soft)
 
             val pairs = currentDevices.chunked(2)
             pairs.forEachIndexed { rowIdx, pair ->
@@ -113,7 +192,7 @@ class SmartHomeDialog(
                         setBackgroundResource(if (device.isOn) R.drawable.bg_pill_active else R.drawable.bg_tile)
                         alpha = if (device.interactive) 1f else 0.72f
                         layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                            if (colIdx == 0) marginEnd = dp(10)
+                            if (colIdx == 0) marginEnd = dp(8)
                         }
                     }
 
@@ -123,6 +202,10 @@ class SmartHomeDialog(
                     }
                     val icon = ImageView(context).apply {
                         setImageResource(R.drawable.ic_bulb)
+                        ImageViewCompat.setImageTintList(
+                            this,
+                            ColorStateList.valueOf(if (device.isOn) accentColor else softColor)
+                        )
                         layoutParams = LinearLayout.LayoutParams(dp(24), dp(24)).apply {
                             marginEnd = dp(10)
                         }
@@ -142,6 +225,7 @@ class SmartHomeDialog(
                     val sub = TextView(context).apply {
                         text = deviceSubtitle(device)
                         textSize = 11.5f
+                        typeface = Typeface.MONOSPACE
                         maxLines = 1
                         ellipsize = TextUtils.TruncateAt.END
                         setTextColor(if (device.isOn) accentColor else mutedColor)
@@ -152,7 +236,7 @@ class SmartHomeDialog(
                     headerRow.addView(textCol)
 
                     headerRow.setOnClickListener {
-                        armAutoClose()
+                        sheet.armAutoClose()
                         performHapticFeedbackOrSkip(headerRow)
                         val targetOn = !device.isOn
                         if (device.interactive) {
@@ -168,17 +252,19 @@ class SmartHomeDialog(
                     }
                     card.addView(headerRow)
 
-                    if (device.interactive && (device.supportsDim || device.brightness != null)) {
+                    if (device.supportsDim || device.brightness != null) {
                         val seek = SeekBar(context).apply {
                             max = 100
-                            progress = (device.brightness ?: if (device.isOn) 100 else 50).coerceIn(1, 100)
+                            progress = (device.brightness ?: 100).coerceIn(1, 100)
+                            isEnabled = device.interactive
                             progressTintList = ColorStateList.valueOf(accentColor)
                             thumbTintList = ColorStateList.valueOf(accentColor)
+                            setPadding(dp(8), 0, dp(8), 0)
                             layoutParams = LinearLayout.LayoutParams(
                                 LinearLayout.LayoutParams.MATCH_PARENT,
-                                LinearLayout.LayoutParams.WRAP_CONTENT
+                                dp(34)
                             ).apply {
-                                topMargin = dp(8)
+                                topMargin = dp(6)
                             }
                             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                                 override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
@@ -186,17 +272,17 @@ class SmartHomeDialog(
                                         val pct = progress.coerceAtLeast(1)
                                         sub.text = "On · $pct%"
                                         sub.setTextColor(accentColor)
-                                        armAutoClose()
+                                        sheet.armAutoClose()
                                     }
                                 }
 
                                 override fun onStartTrackingTouch(seekBar: SeekBar?) {
-                                    armAutoClose()
+                                    sheet.armAutoClose()
                                 }
 
                                 override fun onStopTrackingTouch(seekBar: SeekBar?) {
                                     val pct = (seekBar?.progress ?: 100).coerceAtLeast(1)
-                                    armAutoClose()
+                                    sheet.armAutoClose()
                                     currentDevices[globalIdx] = device.copy(
                                         isOn = true,
                                         brightness = pct,
@@ -222,24 +308,24 @@ class SmartHomeDialog(
                                 LinearLayout.LayoutParams.MATCH_PARENT,
                                 LinearLayout.LayoutParams.WRAP_CONTENT
                             ).apply {
-                                topMargin = dp(8)
+                                topMargin = dp(6)
                             }
                         }
                         presets.forEachIndexed { pIdx, (labelText, presetKey, presetBrightness) ->
                             val pill = TextView(context).apply {
                                 text = labelText
-                                textSize = 11f
+                                textSize = 10.5f
                                 gravity = Gravity.CENTER
                                 maxLines = 1
                                 ellipsize = TextUtils.TruncateAt.END
                                 setTextColor(softColor)
                                 setBackgroundResource(R.drawable.bg_pill)
-                                layoutParams = LinearLayout.LayoutParams(0, dp(28), 1f).apply {
-                                    if (pIdx < presets.lastIndex) marginEnd = dp(6)
+                                layoutParams = LinearLayout.LayoutParams(0, dp(26), 1f).apply {
+                                    if (pIdx < presets.lastIndex) marginEnd = dp(5)
                                 }
                                 setOnClickListener {
                                     performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                                    armAutoClose()
+                                    sheet.armAutoClose()
                                     val nextBrightness = presetBrightness ?: device.brightness
                                     val nextSub = if (nextBrightness != null) "On · $nextBrightness%" else labelText
                                     currentDevices[globalIdx] = device.copy(
@@ -260,75 +346,64 @@ class SmartHomeDialog(
                 }
 
                 if (pair.size == 1) {
-                    val spacer = View(context).apply {
+                    row.addView(View(context).apply {
                         layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
-                    }
-                    row.addView(spacer)
+                    })
                 }
-
-                b.homeDevicesContainer.addView(row)
+                devicesContainer.addView(row)
             }
         }
 
         renderGrid()
 
-        // v2: scene / action buttons from Polaris (config "actions") in dedicated container
         if (actions.isNotEmpty()) {
-            val parent = b.homeDevicesContainer.parent as LinearLayout
+            sheet.container.addView(PanelSheet.sectionTitle(context, "Scenes & Actions", topDp = 12))
             val actionsContainer = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    topMargin = dp(10)
-                }
+                )
             }
-            val shownActions = actions.take(5)
+            val shownActions = actions.take(4)
             shownActions.forEachIndexed { i, a ->
                 val pill = TextView(context).apply {
-                    text = if (a.icon.isNotBlank()) "${a.icon}  ${a.name}" else a.name
-                    textSize = 12.5f
+                    text = if (a.icon.isNotBlank()) "${a.icon} ${a.name}" else a.name
+                    textSize = 12f
                     gravity = Gravity.CENTER
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
-                    setTextColor(ContextCompat.getColor(context, R.color.fg_soft))
+                    setTextColor(col(R.color.fg_soft))
                     setBackgroundResource(R.drawable.bg_pill)
-                    layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply {
-                        if (i < shownActions.lastIndex) marginEnd = dp(8)
+                    layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply {
+                        if (i < shownActions.lastIndex) marginEnd = dp(6)
                     }
                     setOnClickListener {
                         performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                        armAutoClose()
+                        sheet.armAutoClose()
                         repository.runActionAsync(a.id) { ok, err ->
                             mainHandler.post {
                                 Toast.makeText(context, if (ok) "${a.name} ✓" else (err ?: "Failed"), Toast.LENGTH_SHORT).show()
+                                if (ok) onRefreshNeeded()
                             }
                         }
                     }
                 }
                 actionsContainer.addView(pill)
             }
-            parent.addView(actionsContainer, parent.indexOfChild(b.homeDevicesContainer) + 1)
+            sheet.container.addView(actionsContainer)
         }
 
-        if (devices.any { it.interactive }) b.txtHomeNote.visibility = View.GONE
-
-        b.btnHomeBack.setOnClickListener {
-            navigatingBack = true
-            dialog.dismiss()
-            onBackToControls()
-        }
-        b.btnHomeClose.setOnClickListener { dialog.dismiss() }
-
-        dialog.setOnDismissListener {
-            mainHandler.removeCallbacks(autoCloseRunnable)
-            if (activeDialog === dialog) activeDialog = null
-            if (!navigatingBack) onDismissed()
+        if (devices.none { it.interactive }) {
+            sheet.container.addView(TextView(context).apply {
+                text = "Connect Polaris with smart-home endpoints in /api/panel/summary to control bulbs directly."
+                textSize = 12f
+                setTextColor(col(R.color.fg_muted))
+                setPadding(0, dp(10), 0, 0)
+            })
         }
 
-        dialog.show()
-        armAutoClose()
+        sheet.dialog.show()
     }
 
     private fun performHapticFeedbackOrSkip(v: View) {

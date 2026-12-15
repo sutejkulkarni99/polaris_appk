@@ -1,9 +1,10 @@
 package com.quietpanel.app.ui
 
-import android.app.Dialog
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
@@ -11,17 +12,15 @@ import android.text.TextUtils
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
-import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.ContextCompat
+import androidx.core.widget.ImageViewCompat
 import com.quietpanel.app.R
 import com.quietpanel.app.data.PanelRepository
 import com.quietpanel.app.data.ShoppingItem
@@ -32,104 +31,56 @@ class ShoppingDialog(
     private val onDismissed: () -> Unit = {}
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var dialog: Dialog? = null
+    private var activeSheet: PanelSheet.SheetHandle? = null
     private lateinit var subtitleTv: TextView
     private lateinit var itemsContainer: LinearLayout
     private val currentItems = mutableListOf<ShoppingItem>()
 
-    private val autoCloseRunnable = Runnable { dialog?.dismiss() }
-
-    private fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).toInt()
+    private fun dp(v: Int): Int = PanelSheet.dp(context, v)
     private fun col(id: Int): Int = ContextCompat.getColor(context, id)
 
-    private fun armAutoClose() {
-        mainHandler.removeCallbacks(autoCloseRunnable)
-        mainHandler.postDelayed(autoCloseRunnable, 25_000L)
-    }
-
     fun show() {
-        dialog?.dismiss()
-        val d = Dialog(context, R.style.Theme_QuietPanel_Dialog)
-        dialog = d
-
-        val frame = FrameLayout(context).apply {
-            setPadding(dp(12), 0, dp(12), 0)
-        }
-        val scroll = ScrollView(context).apply {
-            setBackgroundResource(R.drawable.bg_sheet)
-            overScrollMode = View.OVER_SCROLL_NEVER
-            isVerticalScrollBarEnabled = false
-        }
-        val root = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(16))
-        }
-        scroll.addView(root, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
-        frame.addView(scroll, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
-
-        // Header
-        val header = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(12))
-        }
-        val titleCol = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        titleCol.addView(TextView(context).apply {
-            text = "Shopping List"
-            textSize = 17f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(col(R.color.fg_primary))
-        })
-        subtitleTv = TextView(context).apply {
-            text = "Syncing…"
-            textSize = 11.5f
-            typeface = Typeface.MONOSPACE
-            setTextColor(col(R.color.fg_muted))
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(2)
+        activeSheet?.dismiss()
+        lateinit var sheet: PanelSheet.SheetHandle
+        sheet = PanelSheet.create(
+            context = context,
+            autoCloseMs = 25_000L,
+            onDismissed = {
+                activeSheet = null
+                onDismissed()
             }
-        }
-        titleCol.addView(subtitleTv)
-        header.addView(titleCol)
+        )
+        activeSheet = sheet
 
-        val reloadBtn = ImageButton(context).apply {
-            setImageResource(R.drawable.ic_reload)
-            setBackgroundResource(R.drawable.bg_pill)
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            contentDescription = "Reload shopping list"
-            setOnClickListener {
-                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                armAutoClose()
-                loadItems()
-            }
+        val reloadBtn = PanelSheet.iconButton(context, R.drawable.ic_reload, "Reload shopping list") {
+            sheet.armAutoClose()
+            loadItems()
         }
-        header.addView(reloadBtn, LinearLayout.LayoutParams(dp(36), dp(34)).apply { marginEnd = dp(6) })
 
-        val closeBtn = ImageButton(context).apply {
-            setImageResource(R.drawable.ic_close)
-            setBackgroundResource(R.drawable.bg_pill)
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            contentDescription = "Close shopping list"
-            setOnClickListener { d.dismiss() }
-        }
-        header.addView(closeBtn, LinearLayout.LayoutParams(dp(36), dp(34)))
-        root.addView(header)
+        val headerRow = PanelSheet.header(
+            context = context,
+            title = "Shopping List",
+            subtitle = "Syncing…",
+            trailingViews = listOf(reloadBtn),
+            onClose = { sheet.dismiss() }
+        )
+        val titleCol = headerRow.getChildAt(0) as LinearLayout
+        subtitleTv = titleCol.getChildAt(1) as TextView
+        sheet.container.addView(headerRow)
 
-        // Quick-add row
+        // Quick-add bar
         val addRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
                 bottomMargin = dp(12)
             }
         }
         val editItem = EditText(context).apply {
-            hint = "Add item (e.g. Milk, Bread)"
+            hint = "Add item (e.g. Milk)"
             textSize = 13.5f
             setSingleLine(true)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
@@ -142,16 +93,16 @@ class ShoppingDialog(
         fun submitAdd() {
             val raw = editItem.text.toString().trim()
             if (raw.isEmpty()) {
-                armAutoClose()
+                sheet.armAutoClose()
                 return
             }
             editItem.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
             editItem.setText("")
-            armAutoClose()
+            sheet.armAutoClose()
             subtitleTv.text = "Adding \"$raw\"…"
             repository.mutateShoppingAsync("add", raw) { ok, err ->
                 mainHandler.post {
-                    if (dialog == null) return@post
+                    if (activeSheet == null) return@post
                     if (ok) {
                         loadItems()
                     } else {
@@ -170,49 +121,33 @@ class ShoppingDialog(
             }
         }
 
-        val addBtn = TextView(context).apply {
-            text = "+ Add"
+        val addBtn = PanelSheet.pill(context, "+ Add", active = true) {
+            submitAdd()
+        }.apply {
             textSize = 13f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(col(R.color.accent))
-            setBackgroundResource(R.drawable.bg_pill_active)
-            gravity = Gravity.CENTER
-            setSingleLine(true)
             setPadding(dp(14), 0, dp(14), 0)
-            setOnClickListener { submitAdd() }
         }
         addRow.addView(editItem, LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginEnd = dp(8) })
         addRow.addView(addBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(38)))
-        root.addView(addRow)
+        sheet.container.addView(addRow)
 
-        // Items list
         itemsContainer = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
         }
-        root.addView(itemsContainer)
+        sheet.container.addView(itemsContainer)
 
-        d.setContentView(frame)
-        d.setCanceledOnTouchOutside(true)
-        d.window?.apply {
-            setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT)
-            setGravity(Gravity.TOP)
-        }
-        d.setOnDismissListener {
-            mainHandler.removeCallbacks(autoCloseRunnable)
-            dialog = null
-            onDismissed()
-        }
-        d.show()
-        armAutoClose()
+        sheet.dialog.show()
         loadItems()
     }
 
     private fun updateCountSubtitle() {
+        val total = currentItems.size
         val remaining = currentItems.count { !it.completed }
         subtitleTv.text = when {
-            currentItems.isEmpty() -> "0 items"
-            remaining == 1 -> "1 item remaining"
-            else -> "$remaining items remaining"
+            total == 0 -> "0 items"
+            remaining == total -> "$total items"
+            else -> "$remaining of $total items"
         }
     }
 
@@ -224,7 +159,7 @@ class ShoppingDialog(
         }
         repository.fetchShoppingAsync { items, err ->
             mainHandler.post {
-                if (dialog == null) return@post
+                if (activeSheet == null) return@post
                 if (items == null) {
                     subtitleTv.text = "Offline"
                     itemsContainer.removeAllViews()
@@ -250,8 +185,9 @@ class ShoppingDialog(
             val row = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = dp(44)
                 setBackgroundResource(R.drawable.bg_tile)
-                setPadding(dp(12), dp(12), dp(12), dp(12))
+                setPadding(dp(12), dp(9), dp(12), dp(9))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
@@ -260,26 +196,42 @@ class ShoppingDialog(
                 }
             }
 
+            val box = FrameLayout(context).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+                    marginEnd = dp(12)
+                }
+            }
+            val checkIcon = ImageView(context).apply {
+                setImageResource(R.drawable.ic_check)
+                val p = dp(3)
+                setPadding(p, p, p, p)
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            }
+            box.addView(checkIcon)
+
             val tv = TextView(context).apply {
+                text = item.name
                 textSize = 14f
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                )
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
-            applyItemStyle(tv, item.name, item.completed)
+
+            applyItemStyle(box, checkIcon, tv, item.completed)
 
             row.setOnClickListener {
-                armAutoClose()
+                activeSheet?.armAutoClose()
                 val cur = currentItems.getOrNull(idx) ?: return@setOnClickListener
-                if (cur.completed) return@setOnClickListener
                 row.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                currentItems[idx] = cur.copy(completed = true)
-                applyItemStyle(tv, cur.name, true)
+                val nextCompleted = !cur.completed
+                currentItems[idx] = cur.copy(completed = nextCompleted)
+                applyItemStyle(box, checkIcon, tv, nextCompleted)
                 updateCountSubtitle()
-                repository.mutateShoppingAsync("complete", cur.name) { ok, err ->
+                val action = if (nextCompleted) "complete" else "add"
+                repository.mutateShoppingAsync(action, cur.name) { ok, err ->
                     mainHandler.post {
                         if (!ok && !err.isNullOrBlank()) {
                             Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
@@ -288,23 +240,39 @@ class ShoppingDialog(
                 }
             }
 
+            row.addView(box)
             row.addView(tv)
             itemsContainer.addView(row)
         }
     }
 
-    private fun applyItemStyle(tv: TextView, name: String, completed: Boolean) {
+    private fun applyItemStyle(box: FrameLayout, checkIcon: ImageView, tv: TextView, completed: Boolean) {
+        val bg = GradientDrawable().apply {
+            cornerRadius = dp(6).toFloat()
+            if (completed) {
+                setColor(col(R.color.emerald))
+                setStroke(dp(1), col(R.color.emerald))
+            } else {
+                setColor(0x00000000)
+                setStroke(dp(1), col(R.color.fg_muted))
+            }
+        }
+        box.background = bg
         if (completed) {
-            tv.text = "✓  $name"
+            checkIcon.visibility = View.VISIBLE
+            ImageViewCompat.setImageTintList(checkIcon, ColorStateList.valueOf(col(R.color.bg_day)))
             tv.paintFlags = tv.paintFlags or Paint.STRIKE_THRU_TEXT_FLAG
             tv.alpha = 0.45f
             tv.setTextColor(col(R.color.fg_muted))
         } else {
-            tv.text = "☐  $name"
+            checkIcon.visibility = View.VISIBLE
+            ImageViewCompat.setImageTintList(checkIcon, ColorStateList.valueOf(col(R.color.fg_muted)))
+            checkIcon.alpha = 0.35f
             tv.paintFlags = tv.paintFlags and Paint.STRIKE_THRU_TEXT_FLAG.inv()
             tv.alpha = 1f
             tv.setTextColor(col(R.color.fg_primary))
         }
+        if (completed) checkIcon.alpha = 1f
     }
 
     private fun mutedMessage(msg: String): TextView = TextView(context).apply {

@@ -24,7 +24,8 @@ data class PanelSummary(
     val source: DataSource = DataSource.NONE,
     val serverMetrics: ServerMetrics? = null,
     val nextEvent: CalendarEvent? = null,
-    val todayEvents: List<CalendarEvent> = emptyList()
+    val todayEvents: List<CalendarEvent> = emptyList(),
+    val shoppingCount: Int? = null
 )
 
 data class ServerMetrics(
@@ -86,7 +87,9 @@ data class WeatherData(
     val nextPrecipChance: Int,
     val nextPrecipTimeLabel: String?,
     val nextPrecipIsSnow: Boolean,
-    val nextPrecipIsNow: Boolean
+    val nextPrecipIsNow: Boolean,
+    val latitude: Double? = null,
+    val longitude: Double? = null
 )
 
 data class HourlySlot(
@@ -168,6 +171,12 @@ object PanelJsonParser {
         val serverMetrics = parseServerMetrics(root.optJSONObject("server_metrics") ?: root.optJSONObject("metrics"))
         val todayEvents = parseCalendarEvents(root.optJSONArray("today_events"))
         val nextEvent = parseCalendarEvent(root.optJSONObject("next_event")) ?: todayEvents.firstOrNull()
+        val shoppingArr = root.optJSONArray("shopping")
+        val shoppingCount = when {
+            root.has("shopping_count") && !root.isNull("shopping_count") -> root.optInt("shopping_count").coerceAtLeast(0)
+            shoppingArr != null -> shoppingArr.length()
+            else -> null
+        }
 
         return PanelSummary(
             actions = actions,
@@ -187,7 +196,8 @@ object PanelJsonParser {
             source = DataSource.POLARIS,
             serverMetrics = serverMetrics,
             nextEvent = nextEvent,
-            todayEvents = todayEvents
+            todayEvents = todayEvents,
+            shoppingCount = shoppingCount
         )
     }
 
@@ -397,7 +407,9 @@ object PanelJsonParser {
             nextPrecipChance = bestPrecip,
             nextPrecipTimeLabel = precipTimeLabel,
             nextPrecipIsSnow = bestPrecipSnow,
-            nextPrecipIsNow = bestPrecipIdx == idx
+            nextPrecipIsNow = bestPrecipIdx == idx,
+            latitude = w.optDouble("latitude", Double.NaN).takeIf { !it.isNaN() },
+            longitude = w.optDouble("longitude", Double.NaN).takeIf { !it.isNaN() }
         )
     }
 

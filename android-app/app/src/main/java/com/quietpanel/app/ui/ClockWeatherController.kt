@@ -5,11 +5,18 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.text.Html
+import android.text.TextUtils
 import android.util.TypedValue
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.LayoutInflater
 import android.view.View
 import android.view.animation.LinearInterpolator
+import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
@@ -18,8 +25,10 @@ import com.quietpanel.app.R
 import com.quietpanel.app.data.PanelJsonParser
 import com.quietpanel.app.data.PanelPrefs
 import com.quietpanel.app.data.PanelSummary
-import com.quietpanel.app.data.WeatherData
+import com.quietpanel.app.data.SmartDevice
 import com.quietpanel.app.databinding.ActivityMainBinding
+import com.quietpanel.app.voice.TimeKeeper
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -32,27 +41,43 @@ import kotlin.random.Random
 class ClockWeatherController(
     private val context: Context,
     private val binding: ActivityMainBinding,
-    private val prefs: PanelPrefs
+    private val prefs: PanelPrefs,
+    private val onExpandTransit: () -> Unit = {},
+    private val onToggleQuickDevice: (SmartDevice) -> Unit = {},
+    private val onOpenTimersSheet: () -> Unit = {},
+    private val onOpenControlsSheet: () -> Unit = {}
 ) {
 
     enum class Scene { CLOCK, WEATHER }
+    enum class DeckPage { WEATHER, COMMUTE, QUICK }
 
     var currentScene: Scene = Scene.CLOCK
+        private set
+
+    var currentDeckPage: DeckPage = DeckPage.WEATHER
         private set
 
     var elapsedSec: Int = 0
     private var lastHmKey: String = ""
     private var lastSummary: PanelSummary? = null
+    private var lastTransitData: JSONObject? = null
     private var isNightMode: Boolean = false
     private var lastLayoutKey: String = ""
+    private var manualDeckHoldUntilMs: Long = 0L
+
+    private var quickStructureKey: String = ""
+    private var quickTimerCountdownTv: TextView? = null
+    private var quickTimerTargetId: Long = -1L
 
     private val slotViews = mutableListOf<View>()
     private val easeInterpolator = PathInterpolatorCompat.create(0.16f, 1f, 0.3f, 1f)
-    private var threadAnimator: ValueAnimator? = null
 
     private val dayFormat = SimpleDateFormat("EEEE, d MMMM", Locale.getDefault())
     private val isoFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.US)
     private val hmFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
+
+    private val showPureClock: Boolean
+        get() = prefs.pureClockMode || (isNightMode && prefs.nightLockClock)
 
     init {
         val inflater = LayoutInflater.from(context)
@@ -65,6 +90,47 @@ class ClockWeatherController(
         binding.rootContainer.addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
             applyResponsiveSizing(right - left, bottom - top)
         }
+        binding.dotWeather.setOnClickListener { switchDeckPage(DeckPage.WEATHER, fromUser = true) }
+        binding.dotCommute.setOnClickListener { switchDeckPage(DeckPage.COMMUTE, fromUser = true) }
+        binding.dotQuick.setOnClickListener { switchDeckPage(DeckPage.QUICK, fromUser = true) }
+        updateDeckDots()
+        bindTransitDeck(null)
+    }
+
+    private fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).roundToInt()
+
+    fun togglePureClockMode() {
+        prefs.pureClockMode = !prefs.pureClockMode
+        lastLayoutKey = ""
+        val wrap = binding.contextDeckWrap
+        wrap.animate().cancel()
+
+        if (showPureClock) {
+            wrap.animate()
+                .alpha(0f)
+                .setDuration(180L)
+                .setInterpolator(easeInterpolator)
+                .setListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (showPureClock) {
+                            wrap.visibility = View.GONE
+                            lastLayoutKey = ""
+                            applyResponsiveSizing(binding.rootContainer.width, binding.rootContainer.height)
+                        }
+                    }
+                })
+                .start()
+        } else {
+            applyResponsiveSizing(binding.rootContainer.width, binding.rootContainer.height)
+            wrap.alpha = 0f
+            wrap.animate()
+                .alpha(1f)
+                .setDuration(220L)
+                .setInterpolator(easeInterpolator)
+                .setListener(null)
+                .start()
+        }
+        updateClockSub(Date())
     }
 
     fun applyResponsiveSizing(widthPx: Int, heightPx: Int) {
@@ -73,7 +139,8 @@ class ClockWeatherController(
         val wDp = widthPx / density
         val hDp = heightPx / density
         val portrait = hDp >= wDp
-        val key = "${widthPx}x${heightPx}_sec=${prefs.showSeconds}"
+        val pure = showPureClock
+        val key = "${widthPx}x${heightPx}_sec=${prefs.showSeconds}_pure=$pure"
         if (key == lastLayoutKey) return
         lastLayoutKey = key
 
@@ -81,82 +148,89 @@ class ClockWeatherController(
         val clockView = binding.clockInclude
         val wxView = binding.weatherInclude
 
-        if (!portrait) {
-            // Landscape (19.5:9 OnePlus 6T OR 4:3 Galaxy Tab S2)
-            val maxHeightClock = hDp * (if (showSec) 0.56f else 0.62f)
-            val maxWidthClock = wDp * (if (showSec) 0.27f else 0.315f)
-            val clockSp = min(maxHeightClock, maxWidthClock).coerceIn(88f, 276f)
-            val secSp = (clockSp * 0.20f).coerceIn(18f, 50f)
-            val subSp = (hDp * 0.044f).coerceIn(13.5f, 23f)
-
-            clockView.clockTime.setTextSize(TypedValue.COMPLEX_UNIT_SP, clockSp)
-            clockView.clockSec.setTextSize(TypedValue.COMPLEX_UNIT_SP, secSp)
-            clockView.clockSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, subSp)
-            clockView.clockSub.maxLines = if (wDp < 580f) 2 else 1
-            clockView.clockEvent.setTextSize(TypedValue.COMPLEX_UNIT_SP, (subSp * 0.85f).coerceIn(12f, 17f))
-
-            val padH = (wDp * 0.035f).coerceIn(16f, 44f) * density
-            val padV = (hDp * 0.036f).coerceIn(12f, 32f) * density
-            wxView.weatherRoot.setPadding(padH.toInt(), padV.toInt(), padH.toInt(), padV.toInt())
-
-            val heroIconPx = ((hDp * 0.175f).coerceIn(50f, 108f) * density).toInt()
-            wxView.wxHeroIcon.layoutParams = wxView.wxHeroIcon.layoutParams.apply {
-                width = heroIconPx; height = heroIconPx
+        if (pure) {
+            binding.contextDeckWrap.visibility = View.GONE
+            clockView.clockRoot.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.MATCH_PARENT
+            )
+            val clockSp = if (!portrait) {
+                min(hDp * 0.52f, wDp * 0.26f).coerceIn(72f, 240f)
+            } else {
+                (wDp * 0.25f).coerceIn(68f, 168f)
             }
-            wxView.wxTemp.setTextSize(TypedValue.COMPLEX_UNIT_SP, (hDp * 0.25f).coerceIn(58f, 140f))
-            wxView.wxCondTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, (hDp * 0.054f).coerceIn(17f, 32f))
-            val condMetaSp = (hDp * 0.034f).coerceIn(12f, 19f)
-            wxView.wxCondRange.setTextSize(TypedValue.COMPLEX_UNIT_SP, condMetaSp)
-            wxView.wxCondExtra.setTextSize(TypedValue.COMPLEX_UNIT_SP, condMetaSp)
-
-            arrangeHourlyRows(portrait = false, slotIconDp = (hDp * 0.08f).coerceIn(28f, 52f), slotTempSp = (hDp * 0.040f).coerceIn(14f, 23f), slotTimeSp = (hDp * 0.031f).coerceIn(11f, 16f))
-            wxView.wxFoot.orientation = LinearLayout.HORIZONTAL
-            wxView.wxNoteRow.layoutParams = (wxView.wxNoteRow.layoutParams as LinearLayout.LayoutParams).apply {
-                width = 0; weight = 1f
-            }
-            (wxView.wxSunText.layoutParams as LinearLayout.LayoutParams).apply {
-                marginStart = (10f * density).toInt()
-                topMargin = 0
-            }
-            wxView.wxNoteText.setTextSize(TypedValue.COMPLEX_UNIT_SP, (hDp * 0.035f).coerceIn(12.5f, 19f))
-            wxView.wxSunText.setTextSize(TypedValue.COMPLEX_UNIT_SP, (hDp * 0.031f).coerceIn(11.5f, 17f))
-        } else {
-            // Portrait (OnePlus 6T portrait OR Tab S2 portrait)
-            val clockSp = (wDp * (if (showSec) 0.255f else 0.295f)).coerceIn(72f, 176f)
-            val secSp = (clockSp * 0.21f).coerceIn(16f, 36f)
-            val subSp = (wDp * 0.041f).coerceIn(14f, 21f)
-
+            val secSp = (clockSp * 0.20f).coerceIn(16f, 44f)
+            val subSp = (min(wDp, hDp) * 0.036f).coerceIn(13f, 20f)
             clockView.clockTime.setTextSize(TypedValue.COMPLEX_UNIT_SP, clockSp)
             clockView.clockSec.setTextSize(TypedValue.COMPLEX_UNIT_SP, secSp)
             clockView.clockSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, subSp)
             clockView.clockSub.maxLines = 2
-            clockView.clockEvent.setTextSize(TypedValue.COMPLEX_UNIT_SP, (subSp * 0.85f).coerceIn(12f, 17f))
+            clockView.clockEvent.setTextSize(TypedValue.COMPLEX_UNIT_SP, (subSp * 0.85f).coerceIn(12f, 16f))
+        } else {
+            binding.contextDeckWrap.visibility = View.VISIBLE
+            binding.contextDeckWrap.alpha = 1f
 
-            val padH = (wDp * 0.055f).coerceIn(18f, 36f) * density
-            val padV = (hDp * 0.042f).coerceIn(22f, 40f) * density
-            wxView.weatherRoot.setPadding(padH.toInt(), padV.toInt(), padH.toInt(), padV.toInt())
+            val clockSp: Float
+            val subSp: Float
+            if (!portrait) {
+                binding.stageSplit.orientation = LinearLayout.HORIZONTAL
+                clockView.clockRoot.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.45f)
+                binding.contextDeckWrap.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.55f)
+                val colW = wDp * 0.43f
+                clockSp = min(hDp * 0.36f, colW * (if (showSec) 0.265f else 0.315f)).coerceIn(54f, 152f)
+                subSp = (hDp * 0.033f).coerceIn(12f, 16f)
+            } else {
+                binding.stageSplit.orientation = LinearLayout.VERTICAL
+                clockView.clockRoot.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.38f)
+                binding.contextDeckWrap.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.62f)
+                clockSp = min(hDp * 0.16f, wDp * (if (showSec) 0.235f else 0.28f)).coerceIn(58f, 144f)
+                subSp = (wDp * 0.035f).coerceIn(12.5f, 17f)
+            }
 
-            val heroIconPx = ((wDp * 0.16f).coerceIn(52f, 96f) * density).toInt()
+            val secSp = (clockSp * 0.21f).coerceIn(14f, 32f)
+            clockView.clockTime.setTextSize(TypedValue.COMPLEX_UNIT_SP, clockSp)
+            clockView.clockSec.setTextSize(TypedValue.COMPLEX_UNIT_SP, secSp)
+            clockView.clockSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, subSp)
+            clockView.clockSub.maxLines = 2
+            clockView.clockEvent.setTextSize(TypedValue.COMPLEX_UNIT_SP, (subSp * 0.88f).coerceIn(11.5f, 15.5f))
+
+            val deckW = if (!portrait) wDp * 0.50f else wDp * 0.88f
+            val deckH = if (!portrait) hDp * 0.78f else hDp * 0.50f
+
+            val heroIconPx = ((min(deckH * 0.20f, deckW * 0.16f)).coerceIn(40f, 76f) * density).toInt()
             wxView.wxHeroIcon.layoutParams = wxView.wxHeroIcon.layoutParams.apply {
                 width = heroIconPx; height = heroIconPx
             }
-            wxView.wxTemp.setTextSize(TypedValue.COMPLEX_UNIT_SP, (wDp * 0.20f).coerceIn(58f, 112f))
-            wxView.wxCondTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, (wDp * 0.052f).coerceIn(18f, 28f))
-            val condMetaSp = (wDp * 0.034f).coerceIn(12.5f, 18f)
+            wxView.wxTemp.setTextSize(TypedValue.COMPLEX_UNIT_SP, min(deckH * 0.23f, deckW * 0.18f).coerceIn(44f, 88f))
+            wxView.wxCondTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, (deckW * 0.044f).coerceIn(15f, 23f))
+            val condMetaSp = (deckW * 0.028f).coerceIn(11f, 15f)
             wxView.wxCondRange.setTextSize(TypedValue.COMPLEX_UNIT_SP, condMetaSp)
             wxView.wxCondExtra.setTextSize(TypedValue.COMPLEX_UNIT_SP, condMetaSp)
 
-            arrangeHourlyRows(portrait = true, slotIconDp = (wDp * 0.095f).coerceIn(32f, 52f), slotTempSp = (wDp * 0.044f).coerceIn(16f, 22f), slotTimeSp = (wDp * 0.033f).coerceIn(12f, 16f))
-            wxView.wxFoot.orientation = LinearLayout.VERTICAL
+            val twoRows = portrait || deckW < 380f
+            arrangeHourlyRows(
+                twoRows = twoRows,
+                slotIconDp = (min(deckH * 0.11f, deckW * 0.09f)).coerceIn(24f, 40f),
+                slotTempSp = (deckW * 0.036f).coerceIn(13f, 18f),
+                slotTimeSp = (deckW * 0.027f).coerceIn(10.5f, 14f)
+            )
+            wxView.wxFoot.orientation = if (deckW < 360f) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
             wxView.wxNoteRow.layoutParams = (wxView.wxNoteRow.layoutParams as LinearLayout.LayoutParams).apply {
-                width = LinearLayout.LayoutParams.MATCH_PARENT; weight = 0f
+                if (wxView.wxFoot.orientation == LinearLayout.HORIZONTAL) {
+                    width = 0; weight = 1f
+                } else {
+                    width = LinearLayout.LayoutParams.MATCH_PARENT; weight = 0f
+                }
             }
             (wxView.wxSunText.layoutParams as LinearLayout.LayoutParams).apply {
-                marginStart = 0
-                topMargin = (6f * density).toInt()
+                if (wxView.wxFoot.orientation == LinearLayout.HORIZONTAL) {
+                    marginStart = dp(10); topMargin = 0
+                } else {
+                    marginStart = 0; topMargin = dp(4)
+                }
             }
-            wxView.wxNoteText.setTextSize(TypedValue.COMPLEX_UNIT_SP, (wDp * 0.038f).coerceIn(13.5f, 19f))
-            wxView.wxSunText.setTextSize(TypedValue.COMPLEX_UNIT_SP, (wDp * 0.034f).coerceIn(12f, 17f))
+            wxView.wxNoteText.setTextSize(TypedValue.COMPLEX_UNIT_SP, (deckW * 0.029f).coerceIn(11.5f, 15f))
+            wxView.wxSunText.setTextSize(TypedValue.COMPLEX_UNIT_SP, (deckW * 0.026f).coerceIn(10.5f, 14f))
         }
 
         val now = Date()
@@ -164,14 +238,14 @@ class ClockWeatherController(
         updateClockEvent(now)
     }
 
-    private fun arrangeHourlyRows(portrait: Boolean, slotIconDp: Float, slotTempSp: Float, slotTimeSp: Float) {
+    private fun arrangeHourlyRows(twoRows: Boolean, slotIconDp: Float, slotTempSp: Float, slotTimeSp: Float) {
         val density = context.resources.displayMetrics.density
         val row1 = binding.weatherInclude.wxHoursRow1
         val row2 = binding.weatherInclude.wxHoursRow2
         row1.removeAllViews()
         row2.removeAllViews()
 
-        if (portrait) {
+        if (twoRows) {
             row2.visibility = View.VISIBLE
             slotViews.forEachIndexed { idx, v ->
                 if (idx < 3) row1.addView(v) else row2.addView(v)
@@ -247,7 +321,6 @@ class ClockWeatherController(
 
         val accentColor = ContextCompat.getColor(context, R.color.accent)
         val mutedColor = ContextCompat.getColor(context, R.color.fg_muted)
-        val density = context.resources.displayMetrics.density
 
         slotViews.forEachIndexed { idx, slot ->
             val item = w.hourlySlots.getOrNull(idx)
@@ -260,9 +333,12 @@ class ClockWeatherController(
                 tm.setTextColor(if (item.isNow) accentColor else mutedColor)
                 slot.findViewById<WeatherIconView>(R.id.slotIcon).setWeather(item.weatherCode, item.isDay)
                 slot.findViewById<TextView>(R.id.slotTemp).text = "${item.tempC.roundToInt()}°"
-                val bar = slot.findViewById<View>(R.id.slotPrecipBar)
-                bar.layoutParams = bar.layoutParams.apply {
-                    width = ((36f * (item.precipProb / 100f)) * density).roundToInt()
+                val precipTv = slot.findViewById<TextView>(R.id.slotPrecipText)
+                if (item.precipProb >= 20) {
+                    precipTv.text = "${item.precipProb}%"
+                    precipTv.visibility = View.VISIBLE
+                } else {
+                    precipTv.visibility = View.INVISIBLE
                 }
             }
         }
@@ -288,22 +364,18 @@ class ClockWeatherController(
 
     @Suppress("DEPRECATION")
     private fun updateClockSub(now: Date) {
-        val dateText = dayFormat.format(now)
+        val dateText = dayFormat.format(now).uppercase(Locale.getDefault())
         val summary = lastSummary
         val w = summary?.weather
-        val rest = mutableListOf<String>()
-        if (!summary?.city.isNullOrBlank()) rest.add(summary!!.city)
-        if (w != null) rest.add("<b>${w.tempC.roundToInt()}° ${PanelJsonParser.conditionLabel(w.weatherCode)}</b>")
-
-        val portrait = binding.rootContainer.height >= binding.rootContainer.width
-        val joined = if (rest.isEmpty()) {
-            dateText
-        } else if (portrait) {
-            "$dateText<br>${rest.joinToString(" · ")}"
-        } else {
-            "$dateText · ${rest.joinToString(" · ")}"
+        val parts = mutableListOf<String>()
+        parts.add(dateText)
+        if (!summary?.city.isNullOrBlank()) {
+            parts.add(summary!!.city.uppercase(Locale.getDefault()))
         }
-        binding.clockInclude.clockSub.text = Html.fromHtml(joined)
+        if ((showPureClock || currentDeckPage != DeckPage.WEATHER) && w != null) {
+            parts.add("<b>${w.tempC.roundToInt()}° ${PanelJsonParser.conditionLabel(w.weatherCode)}</b>")
+        }
+        binding.clockInclude.clockSub.text = Html.fromHtml(parts.joinToString("  ·  "))
     }
 
     private fun updateClockEvent(now: Date) {
@@ -314,7 +386,7 @@ class ClockWeatherController(
             return
         }
         if (ev.allDay) {
-            tv.text = "📅 Today · ${ev.title}"
+            tv.text = "Today · ${ev.title}"
             tv.setTextColor(ContextCompat.getColor(context, R.color.fg_soft))
             tv.visibility = View.VISIBLE
             return
@@ -339,7 +411,7 @@ class ClockWeatherController(
             }
         }
         val loc = if (ev.location.isNotBlank()) " · ${ev.location}" else ""
-        tv.text = "📅 ${ev.timeLabel} ${ev.title}$loc · $tail"
+        tv.text = "${ev.timeLabel} ${ev.title}$loc · $tail"
         tv.setTextColor(ContextCompat.getColor(context, if (ongoing || diffMin <= 20) R.color.accent else R.color.fg_soft))
         tv.visibility = View.VISIBLE
     }
@@ -378,68 +450,525 @@ class ClockWeatherController(
         return if (h > 0) "${h}h ${m}m" else "${m}m"
     }
 
-    fun switchTo(next: Scene, animate: Boolean = true) {
-        if (currentScene == next && animate) {
-            elapsedSec = 0
-            updateCycleThread(snapZero = true)
+    // ---------------- Context Deck (Weather / Commute / Quick) ----------------
+
+    fun cycleDeckPage(dir: Int, fromUser: Boolean = false) {
+        if (fromUser && prefs.pureClockMode) {
+            togglePureClockMode()
+        }
+        val pages = DeckPage.values()
+        val nextIdx = (currentDeckPage.ordinal + dir + pages.size) % pages.size
+        switchDeckPage(pages[nextIdx], fromUser = fromUser)
+    }
+
+    fun switchDeckPage(page: DeckPage, fromUser: Boolean = false) {
+        if (fromUser) {
+            manualDeckHoldUntilMs = System.currentTimeMillis() + 300_000L
+        }
+        if (currentDeckPage == page) {
+            updateDeckDots()
             return
         }
-        currentScene = next
-        elapsedSec = 0
-        updateCycleThread(snapZero = true)
+        val outgoing = viewForPage(currentDeckPage)
+        val incoming = viewForPage(page)
+        val dir = if (page.ordinal >= currentDeckPage.ordinal) 1 else -1
+        currentDeckPage = page
+        updateDeckDots()
+        updateClockSub(Date())
 
-        val incoming: View = if (next == Scene.CLOCK) binding.clockInclude.clockRoot else binding.weatherInclude.weatherRoot
-        val outgoing: View = if (next == Scene.CLOCK) binding.weatherInclude.weatherRoot else binding.clockInclude.clockRoot
-
-        incoming.animate().cancel()
+        val shiftPx = 8f * context.resources.displayMetrics.density * dir
         outgoing.animate().cancel()
-
-        if (!animate) {
-            outgoing.visibility = View.INVISIBLE
-            outgoing.alpha = 0f
-            outgoing.translationY = 0f
-            incoming.visibility = View.VISIBLE
-            incoming.alpha = 1f
-            incoming.translationY = 0f
-            return
-        }
-
-        val shiftPx = 10f * context.resources.displayMetrics.density
-        outgoing.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-        incoming.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        incoming.animate().cancel()
 
         incoming.visibility = View.VISIBLE
         incoming.alpha = 0f
-        incoming.translationY = shiftPx
+        incoming.translationX = shiftPx
 
         outgoing.animate()
             .alpha(0f)
-            .translationY(-shiftPx * 0.6f)
-            .setDuration(420L)
+            .translationX(-shiftPx)
+            .setDuration(200L)
             .setInterpolator(easeInterpolator)
             .setListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
-                    outgoing.visibility = View.INVISIBLE
-                    outgoing.translationY = 0f
-                    outgoing.setLayerType(View.LAYER_TYPE_NONE, null)
+                    if (currentDeckPage != pageForView(outgoing)) {
+                        outgoing.visibility = View.GONE
+                        outgoing.translationX = 0f
+                    }
                 }
             })
             .start()
 
         incoming.animate()
             .alpha(1f)
-            .translationY(0f)
-            .setDuration(550L)
+            .translationX(0f)
+            .setDuration(200L)
             .setInterpolator(easeInterpolator)
-            .setListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) {
-                    incoming.setLayerType(View.LAYER_TYPE_NONE, null)
-                }
-            })
+            .setListener(null)
             .start()
     }
 
+    private fun viewForPage(page: DeckPage): View = when (page) {
+        DeckPage.WEATHER -> binding.weatherInclude.weatherRoot
+        DeckPage.COMMUTE -> binding.deckTransitContainer
+        DeckPage.QUICK -> binding.deckQuickContainer
+    }
+
+    private fun pageForView(v: View): DeckPage = when (v) {
+        binding.weatherInclude.weatherRoot -> DeckPage.WEATHER
+        binding.deckTransitContainer -> DeckPage.COMMUTE
+        else -> DeckPage.QUICK
+    }
+
+    private fun updateDeckDots() {
+        val accentColor = ContextCompat.getColor(context, R.color.accent)
+        val mutedColor = ContextCompat.getColor(context, R.color.fg_muted)
+        fun styleDot(tv: TextView, active: Boolean) {
+            if (active) {
+                tv.setBackgroundResource(R.drawable.bg_pill_active)
+                tv.setTextColor(accentColor)
+            } else {
+                tv.background = null
+                tv.setTextColor(mutedColor)
+            }
+        }
+        styleDot(binding.dotWeather, currentDeckPage == DeckPage.WEATHER)
+        styleDot(binding.dotCommute, currentDeckPage == DeckPage.COMMUTE)
+        styleDot(binding.dotQuick, currentDeckPage == DeckPage.QUICK)
+    }
+
+    fun evaluateSmartDeck(inTransitWindow: Boolean, hasTransit: Boolean, keeper: TimeKeeper) {
+        if (!prefs.autoCycle || System.currentTimeMillis() < manualDeckHoldUntilMs || showPureClock) return
+        val now = System.currentTimeMillis()
+        val urgentTimer = keeper.items.any { it.kind == TimeKeeper.Kind.TIMER && !it.paused && it.leftMs(now) in 1L..180_000L }
+        val target = when {
+            urgentTimer -> DeckPage.QUICK
+            inTransitWindow && hasTransit -> DeckPage.COMMUTE
+            else -> DeckPage.WEATHER
+        }
+        if (target != currentDeckPage) {
+            switchDeckPage(target, fromUser = false)
+        }
+    }
+
+    fun bindTransitDeck(data: JSONObject?) {
+        lastTransitData = data
+        val container = binding.deckTransitContainer
+        container.removeAllViews()
+
+        val primaryColor = ContextCompat.getColor(context, R.color.fg_primary)
+        val softColor = ContextCompat.getColor(context, R.color.fg_soft)
+        val mutedColor = ContextCompat.getColor(context, R.color.fg_muted)
+        val accentColor = ContextCompat.getColor(context, R.color.accent)
+
+        val stops = data?.optJSONArray("stops")
+        val stop = if (stops != null && stops.length() > 0) stops.optJSONObject(0) else null
+        if (stop == null) {
+            container.gravity = Gravity.CENTER
+            val msg = TextView(context).apply {
+                text = if (prefs.serverUrl.isBlank()) "Connect Polaris to show live departures." else "Waiting for nearby departures…"
+                textSize = 14f
+                gravity = Gravity.CENTER
+                setTextColor(mutedColor)
+            }
+            val openPill = PanelSheet.pill(context, "Open Departures Board") { onExpandTransit() }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(12) }
+            }
+            container.addView(msg)
+            container.addView(openPill)
+            return
+        }
+
+        container.gravity = Gravity.TOP
+        val stopKey = stop.optString("key", "")
+        val stopName = stop.optString("name", "Departures")
+        val walkMin = stop.optInt("walk_min", 0)
+        val hiddenLines = prefs.getHiddenLines(stopKey)
+
+        // Header row
+        val headRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(10))
+        }
+        headRow.addView(TextView(context).apply {
+            text = stopName
+            textSize = 15.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(primaryColor)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+
+        val walkIc = ImageView(context).apply {
+            setImageResource(R.drawable.ic_walk)
+            setColorFilter(mutedColor)
+            layoutParams = LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginEnd = dp(4) }
+        }
+        headRow.addView(walkIc)
+        headRow.addView(TextView(context).apply {
+            text = "${walkMin}′"
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setTextColor(mutedColor)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(10) }
+        })
+
+        val expandBtn = ImageButton(context).apply {
+            setImageResource(R.drawable.ic_expand)
+            setBackgroundResource(R.drawable.bg_pill)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(7), dp(7), dp(7), dp(7))
+            contentDescription = "Expand departures"
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                onExpandTransit()
+            }
+        }
+        headRow.addView(expandBtn, LinearLayout.LayoutParams(dp(32), dp(32)))
+        container.addView(headRow)
+
+        val deps = stop.optJSONArray("departures")
+        val reachableList = mutableListOf<JSONObject>()
+        if (deps != null) {
+            for (i in 0 until deps.length()) {
+                val d = deps.optJSONObject(i) ?: continue
+                val line = d.optString("line").trim()
+                val reachable = d.optBoolean("reachable", true)
+                val cancelled = d.optBoolean("cancelled", false)
+                if (!cancelled && reachable && line !in hiddenLines) {
+                    reachableList.add(d)
+                }
+            }
+        }
+
+        if (reachableList.isEmpty()) {
+            container.addView(TextView(context).apply {
+                text = "No reachable departures soon."
+                textSize = 13.5f
+                setTextColor(mutedColor)
+                setPadding(0, dp(14), 0, 0)
+            })
+        } else {
+            val rowsWrap = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    0,
+                    1f
+                )
+            }
+            reachableList.take(4).forEach { d ->
+                val row = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    minimumHeight = dp(36)
+                    setPadding(0, dp(5), 0, dp(5))
+                }
+                val lineRaw = d.optString("line").trim()
+                val linePill = TextView(context).apply {
+                    text = lineRaw.take(7)
+                    textSize = 11.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                    gravity = Gravity.CENTER
+                    maxLines = 1
+                    setTextColor(Color.WHITE)
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(6).toFloat()
+                        setColor(transitModeColor(d.optString("mode")))
+                    }
+                    setPadding(dp(4), dp(2), dp(4), dp(2))
+                }
+                row.addView(linePill, LinearLayout.LayoutParams(dp(48), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    marginEnd = dp(10)
+                })
+
+                val dest = TextView(context).apply {
+                    text = d.optString("to", "")
+                    textSize = 13.5f
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    setTextColor(primaryColor)
+                }
+                row.addView(dest, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(8)
+                })
+
+                val inMin = d.optInt("in_min", 0)
+                val leaveMin = inMin - walkMin
+                val urgent = leaveMin in 0..4
+                val badge = TextView(context).apply {
+                    text = when {
+                        leaveMin <= 0 -> "GO · ${inMin}′"
+                        urgent -> "GO · ${leaveMin}′"
+                        else -> "in ${inMin}′"
+                    }
+                    textSize = 12f
+                    typeface = if (urgent) Typeface.DEFAULT_BOLD else Typeface.MONOSPACE
+                    if (urgent) {
+                        setBackgroundResource(R.drawable.bg_pill_active)
+                        setTextColor(accentColor)
+                        setPadding(dp(9), dp(3), dp(9), dp(3))
+                    } else {
+                        setTextColor(softColor)
+                    }
+                }
+                row.addView(badge)
+                rowsWrap.addView(row)
+            }
+            container.addView(rowsWrap)
+        }
+
+        container.setOnClickListener { onExpandTransit() }
+    }
+
+    private fun transitModeColor(mode: String): Int = when (mode) {
+        "train" -> Color.parseColor("#3F6FB5")
+        "tram" -> Color.parseColor("#B5473F")
+        "subway" -> Color.parseColor("#2E7D5B")
+        "bus" -> Color.parseColor("#7A4FA3")
+        else -> Color.parseColor("#555B66")
+    }
+
+    fun syncQuickDeck(keeper: TimeKeeper, devices: List<SmartDevice>) {
+        val now = System.currentTimeMillis()
+        val timers = keeper.items.filter { it.kind == TimeKeeper.Kind.TIMER }.sortedBy { it.leftMs(now) }
+        val activeTimer = timers.firstOrNull()
+        val bulbPair = devices.take(2)
+
+        val structKey = buildString {
+            append(activeTimer?.id ?: -1L).append(':').append(activeTimer?.paused ?: false)
+            append('|')
+            bulbPair.forEach { d -> append(d.id).append(':').append(d.isOn).append(':').append(d.brightness ?: -1).append(';') }
+        }
+
+        if (structKey == quickStructureKey && quickTimerCountdownTv != null && activeTimer != null && activeTimer.id == quickTimerTargetId) {
+            quickTimerCountdownTv?.text = formatTimerCountdown(activeTimer.leftMs(now), activeTimer.paused)
+            return
+        }
+        if (structKey == quickStructureKey && activeTimer == null && binding.deckQuickContainer.childCount > 0) {
+            return
+        }
+
+        quickStructureKey = structKey
+        quickTimerCountdownTv = null
+        quickTimerTargetId = activeTimer?.id ?: -1L
+
+        val container = binding.deckQuickContainer
+        container.removeAllViews()
+        container.gravity = Gravity.TOP
+
+        val primaryColor = ContextCompat.getColor(context, R.color.fg_primary)
+        val softColor = ContextCompat.getColor(context, R.color.fg_soft)
+        val mutedColor = ContextCompat.getColor(context, R.color.fg_muted)
+        val accentColor = ContextCompat.getColor(context, R.color.accent)
+
+        // Timers section
+        container.addView(TextView(context).apply {
+            text = "TIMERS"
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            letterSpacing = 0.08f
+            setTextColor(mutedColor)
+        })
+
+        if (activeTimer != null) {
+            val timerCard = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundResource(R.drawable.bg_callout)
+                setPadding(dp(12), dp(10), dp(10), dp(10))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(6) }
+            }
+
+            val leftCol = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) }
+            }
+            val countTv = TextView(context).apply {
+                text = formatTimerCountdown(activeTimer.leftMs(now), activeTimer.paused)
+                textSize = 26f
+                fontFeatureSettings = "tnum"
+                typeface = Typeface.MONOSPACE
+                setTextColor(if (activeTimer.paused) mutedColor else accentColor)
+            }
+            quickTimerCountdownTv = countTv
+            leftCol.addView(countTv)
+            leftCol.addView(TextView(context).apply {
+                text = activeTimer.label.ifBlank { "Timer" }.replaceFirstChar { it.uppercase() }
+                textSize = 12.5f
+                setTextColor(softColor)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            timerCard.addView(leftCol)
+
+            fun smallPill(label: String, marginEndDp: Int = 6, action: () -> Unit) {
+                val p = PanelSheet.pill(context, label) {
+                    action()
+                    quickStructureKey = ""
+                    syncQuickDeck(keeper, devices)
+                }.apply {
+                    textSize = 12f
+                    setPadding(dp(9), dp(6), dp(9), dp(6))
+                }
+                timerCard.addView(p, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { if (marginEndDp > 0) marginEnd = dp(marginEndDp) })
+            }
+
+            smallPill(if (activeTimer.paused) "Resume" else "Pause") { keeper.togglePauseById(activeTimer.id) }
+            smallPill("+1m") { keeper.adjustById(activeTimer.id, 60L) }
+            smallPill("✕", marginEndDp = 0) { keeper.removeById(activeTimer.id) }
+            container.addView(timerCard)
+        } else {
+            val presetRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(8) }
+            }
+            val presets = listOf(
+                Triple("3m Tea", 180L, "tea"),
+                Triple("10m", 600L, ""),
+                Triple("25m Focus", 1500L, "focus")
+            )
+            presets.forEach { (lbl, secs, name) ->
+                val p = PanelSheet.pill(context, lbl) {
+                    keeper.addTimer(secs, name)
+                    quickStructureKey = ""
+                    syncQuickDeck(keeper, devices)
+                }.apply { textSize = 12f }
+                presetRow.addView(p, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(6)
+                })
+            }
+            val moreBtn = PanelSheet.pill(context, "Timers ›", active = true) { onOpenTimersSheet() }.apply {
+                textSize = 12f
+            }
+            presetRow.addView(moreBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            container.addView(presetRow)
+        }
+
+        // Smart Home quick bulbs
+        container.addView(TextView(context).apply {
+            text = "SMART HOME"
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            letterSpacing = 0.08f
+            setTextColor(mutedColor)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(14) }
+        })
+
+        val bulbRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        val showDevices = bulbPair.ifEmpty {
+            listOf(
+                SmartDevice("lamp1", "Lamp 1", "Standby", isOn = false, interactive = false),
+                SmartDevice("lamp2", "Lamp 2", "Standby", isOn = false, interactive = false)
+            )
+        }
+        showDevices.forEachIndexed { idx, device ->
+            val card = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundResource(if (device.isOn) R.drawable.bg_pill_active else R.drawable.bg_callout)
+                setPadding(dp(10), dp(10), dp(10), dp(10))
+                alpha = if (device.interactive) 1f else 0.65f
+                setOnClickListener {
+                    performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    onToggleQuickDevice(device)
+                }
+            }
+            card.addView(ImageView(context).apply {
+                setImageResource(R.drawable.ic_bulb)
+                layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(8) }
+            })
+            val col = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            col.addView(TextView(context).apply {
+                text = device.name
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(primaryColor)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            col.addView(TextView(context).apply {
+                text = when {
+                    !device.interactive -> "Standby"
+                    device.isOn && device.brightness != null -> "On · ${device.brightness}%"
+                    device.isOn -> "On"
+                    else -> "Off"
+                }
+                textSize = 11f
+                setTextColor(if (device.isOn) accentColor else mutedColor)
+                maxLines = 1
+            })
+            card.addView(col)
+            bulbRow.addView(card, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (idx < showDevices.lastIndex) marginEnd = dp(8)
+            })
+        }
+        container.addView(bulbRow)
+
+        // Controls shortcut row
+        val footRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        }
+        footRow.addView(PanelSheet.pill(context, "Controls ›") { onOpenControlsSheet() }.apply {
+            textSize = 12f
+        })
+        container.addView(footRow)
+    }
+
+    private fun formatTimerCountdown(leftMs: Long, paused: Boolean): String {
+        val sec = ((leftMs + 999L) / 1000L).coerceAtLeast(0L)
+        val formatted = if (sec >= 3600L) {
+            String.format(Locale.US, "%d:%02d:%02d", sec / 3600L, (sec % 3600L) / 60L, sec % 60L)
+        } else {
+            String.format(Locale.US, "%02d:%02d", sec / 60L, sec % 60L)
+        }
+        return if (paused) "PAUSED $formatted" else formatted
+    }
+
+    fun switchTo(next: Scene, animate: Boolean = true) {
+        currentScene = next
+        elapsedSec = 0
+        if (next == Scene.WEATHER) {
+            if (prefs.pureClockMode) togglePureClockMode()
+            switchDeckPage(DeckPage.WEATHER, fromUser = true)
+        }
+    }
+
     fun applyNightVisuals(night: Boolean, visualDimAlpha: Float, blackout: Boolean = false) {
+        val nightChanged = isNightMode != night
         isNightMode = night
         binding.rootContainer.setBackgroundColor(
             ContextCompat.getColor(context, if (night) R.color.bg_night else R.color.bg_day)
@@ -460,59 +989,33 @@ class ClockWeatherController(
         binding.weatherInclude.wxCondCol.alpha = secondaryAlpha
         binding.weatherInclude.wxHoursSection.alpha = secondaryAlpha
         binding.weatherInclude.wxFoot.alpha = secondaryAlpha
-
-        val lineColor = ContextCompat.getColor(context, if (night) R.color.line_lume else R.color.line)
-        binding.weatherInclude.wxDivider1.setBackgroundColor(lineColor)
-        binding.weatherInclude.wxDivider2.setBackgroundColor(lineColor)
-        binding.weatherInclude.wxDivider3.setBackgroundColor(lineColor)
+        binding.deckTransitContainer.alpha = secondaryAlpha
+        binding.deckQuickContainer.alpha = secondaryAlpha
+        binding.deckDotsRow.alpha = if (night) 0.45f else 0.9f
 
         if (blackout) {
             binding.driftContainer.animate().alpha(0f).setDuration(350L).start()
-            binding.handleBar.alpha = 0f
-            binding.cycleThread.visibility = View.INVISIBLE
             binding.transitChip.alpha = 0f
+            binding.controlsChip.alpha = 0f
             binding.timerBadge.alpha = 0f
             binding.clockInclude.clockEvent.alpha = 0f
         } else {
             binding.driftContainer.animate().alpha(visualDimAlpha).setDuration(900L).start()
-            binding.handleBar.alpha = if (night) 0.25f else 0.75f
-            binding.cycleThread.visibility = if (night) View.INVISIBLE else View.VISIBLE
             binding.timerBadge.alpha = if (night) 0.65f else 1.0f
-            binding.transitChip.alpha = if (night) 0.15f else 0.45f
+            binding.transitChip.alpha = if (night) 0.10f else 0.24f
+            binding.controlsChip.alpha = if (night) 0.08f else 0.20f
             binding.clockInclude.clockEvent.alpha = if (night) 0.45f else 0.92f
+        }
+
+        if (nightChanged && prefs.nightLockClock) {
+            lastLayoutKey = ""
+            applyResponsiveSizing(binding.rootContainer.width, binding.rootContainer.height)
+            updateClockSub(Date())
         }
     }
 
     fun updateCycleThread(snapZero: Boolean = false) {
-        val fill = binding.cycleFill
-        val trackWidth = binding.cycleThread.width
-        val nightPaused = isNightMode && prefs.nightLockClock && currentScene == Scene.CLOCK
-        if (!prefs.autoCycle || nightPaused || snapZero || trackWidth <= 0) {
-            threadAnimator?.cancel()
-            fill.layoutParams = fill.layoutParams.apply { width = 0 }
-            fill.setBackgroundColor(
-                Color.parseColor(if (currentScene == Scene.WEATHER) "#7AEAB354" else "#40FFFFFF")
-            )
-            return
-        }
-
-        val limit = if (currentScene == Scene.CLOCK) prefs.clockDurSec else prefs.wxDurSec
-        val pct = min(1f, max(0f, elapsedSec.toFloat() / limit.toFloat()))
-        val targetW = (trackWidth * pct).roundToInt()
-        val curW = fill.width
-
-        fill.setBackgroundColor(
-            Color.parseColor(if (currentScene == Scene.WEATHER) "#7AEAB354" else "#40FFFFFF")
-        )
-        threadAnimator?.cancel()
-        threadAnimator = ValueAnimator.ofInt(curW, targetW).apply {
-            duration = 950L
-            interpolator = LinearInterpolator()
-            addUpdateListener { anim ->
-                fill.layoutParams = fill.layoutParams.apply { width = anim.animatedValue as Int }
-            }
-            start()
-        }
+        // Kept as compatibility hook for ControlsDialog; SplitStage replaces the old bottom progress bar.
     }
 
     fun performOledNudge() {
@@ -525,7 +1028,7 @@ class ClockWeatherController(
             .setDuration(40_000L)
             .setInterpolator(LinearInterpolator())
             .start()
-        listOf(binding.micButton, binding.transitChip, binding.timerBadge).forEach { v ->
+        listOf(binding.micButton, binding.transitChip, binding.controlsChip, binding.timerBadge).forEach { v ->
             v.animate()
                 .translationX(dx * 0.5f)
                 .translationY(dy * 0.5f)

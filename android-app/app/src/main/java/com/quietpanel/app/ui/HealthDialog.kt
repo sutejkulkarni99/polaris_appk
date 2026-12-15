@@ -1,21 +1,16 @@
 package com.quietpanel.app.ui
 
-import android.app.Dialog
 import android.content.Context
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
-import android.view.WindowManager
-import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
-import android.widget.ImageButton
-import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.ContextCompat
@@ -34,9 +29,9 @@ class HealthDialog(
     private val onDismissed: () -> Unit = {}
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var dialog: Dialog? = null
+    private var activeSheet: PanelSheet.SheetHandle? = null
 
-    private fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).toInt()
+    private fun dp(v: Int): Int = PanelSheet.dp(context, v)
     private fun col(id: Int): Int = ContextCompat.getColor(context, id)
 
     fun show(
@@ -44,108 +39,53 @@ class HealthDialog(
         battery: BatterySafetyMonitor.BatteryState,
         light: AmbientBrightnessController.LightState
     ) {
-        dialog?.dismiss()
-        val d = Dialog(context, R.style.Theme_QuietPanel_Dialog)
-        dialog = d
-
-        val frame = FrameLayout(context).apply {
-            setPadding(dp(12), 0, dp(12), 0)
-        }
-        val scroll = ScrollView(context).apply {
-            setBackgroundResource(R.drawable.bg_sheet)
-            overScrollMode = View.OVER_SCROLL_NEVER
-            isVerticalScrollBarEnabled = false
-        }
-        val root = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(16))
-        }
-        scroll.addView(root, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
-        frame.addView(scroll, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
-
-        // 1. Header
-        val header = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(10))
-        }
-        val titleCol = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        titleCol.addView(
-            TextView(context).apply {
-                text = "Homelab & Panel Health"
-                textSize = 17f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(col(R.color.fg_primary))
+        activeSheet?.dismiss()
+        lateinit var sheet: PanelSheet.SheetHandle
+        sheet = PanelSheet.create(
+            context = context,
+            onDismissed = {
+                activeSheet = null
+                onDismissed()
             }
         )
-        val sourceLabel = when (summary?.source) {
-            DataSource.POLARIS -> "Polaris"
-            DataSource.OPEN_METEO -> "Open-Meteo"
-            DataSource.CACHE -> "Cached"
-            else -> "Offline"
-        }
-        val ageLabel = if (summary != null) {
-            val ageSec = ((System.currentTimeMillis() - summary.fetchedAtMs) / 1000L).coerceAtLeast(0L)
-            if (ageSec < 60L) "${ageSec}s" else "${ageSec / 60L}m"
-        } else {
-            "—"
-        }
+        activeSheet = sheet
+
+        val sourceLabel = summary?.source?.name ?: "Offline"
         val verSuffix = if (repository.appVersion.isNotBlank()) " · v${repository.appVersion}" else ""
-        titleCol.addView(
-            TextView(context).apply {
-                text = "$sourceLabel · $ageLabel$verSuffix"
-                textSize = 11f
-                typeface = Typeface.MONOSPACE
-                setTextColor(col(R.color.fg_muted))
-                setSingleLine(true)
-                ellipsize = TextUtils.TruncateAt.END
-            }
+        val reloadBtn = PanelSheet.iconButton(context, R.drawable.ic_reload, "Refresh health") {
+            sheet.dismiss()
+            onRefreshNow()
+        }
+
+        sheet.container.addView(
+            PanelSheet.header(
+                context = context,
+                title = "System Health",
+                subtitle = "$sourceLabel$verSuffix",
+                trailingViews = listOf(reloadBtn),
+                onClose = { sheet.dismiss() }
+            )
         )
-        header.addView(titleCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
 
-        val refreshBtn = ImageButton(context).apply {
-            setImageResource(R.drawable.ic_reload)
-            setBackgroundResource(R.drawable.bg_pill)
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            contentDescription = "Refresh health"
-            setOnClickListener {
-                d.dismiss()
-                onRefreshNow()
-            }
-        }
-        header.addView(refreshBtn, LinearLayout.LayoutParams(dp(36), dp(34)).apply { marginEnd = dp(6) })
-
-        val closeBtn = ImageButton(context).apply {
-            setImageResource(R.drawable.ic_close)
-            setBackgroundResource(R.drawable.bg_pill)
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            contentDescription = "Close health"
-            setOnClickListener { d.dismiss() }
-        }
-        header.addView(closeBtn, LinearLayout.LayoutParams(dp(36), dp(34)))
-        root.addView(header)
-
-        // 2. Status banner / down strip
+        // Down services / status banner
         if (summary?.source != DataSource.POLARIS) {
-            root.addView(
+            sheet.container.addView(
                 TextView(context).apply {
                     text = "● Polaris hub unreachable"
                     textSize = 13f
                     typeface = Typeface.MONOSPACE
                     setTextColor(col(R.color.danger_text))
                     setBackgroundResource(R.drawable.bg_badge_err)
-                    setPadding(dp(12), dp(8), dp(12), dp(8))
+                    setPadding(dp(12), dp(9), dp(12), dp(9))
                 },
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                     bottomMargin = dp(10)
                 }
             )
         } else if (summary.downServices.isEmpty()) {
-            root.addView(
+            sheet.container.addView(
                 TextView(context).apply {
-                    text = "● All monitored homelab services operational"
+                    text = "● All systems nominal"
                     textSize = 13f
                     setTextColor(col(R.color.emerald))
                     setBackgroundResource(R.drawable.bg_tile)
@@ -181,7 +121,7 @@ class HealthDialog(
                 overScrollMode = View.OVER_SCROLL_NEVER
                 addView(strip)
             }
-            root.addView(
+            sheet.container.addView(
                 hs,
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                     bottomMargin = dp(10)
@@ -189,30 +129,36 @@ class HealthDialog(
             )
         }
 
-        // 3. Fedora Server row
+        // Server Metrics Bento (4 cards with progress bars)
         val metrics = summary?.serverMetrics
         if (metrics != null) {
-            root.addView(sectionLabel("Fedora Server"))
+            sheet.container.addView(PanelSheet.sectionTitle(context, "Server Metrics", topDp = 4))
             val serverRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-            val cards = mutableListOf<Triple<String, String, Boolean>>()
-            metrics.ramPct?.let { cards.add(Triple("RAM", "$it%", it >= 85)) }
-            metrics.swapPct?.let { cards.add(Triple("Swap", "$it%", it >= 80)) }
-            metrics.diskPct?.let { cards.add(Triple("Disk /", "$it%", it >= 85)) }
-            val cpuParts = mutableListOf<String>()
-            if (metrics.loadAvg.isNotBlank()) cpuParts.add(metrics.loadAvg)
-            metrics.cpuTempC?.let { cpuParts.add("${it}°C") }
-            if (cpuParts.isNotEmpty()) {
-                cards.add(Triple("CPU", cpuParts.joinToString(" · "), (metrics.cpuTempC ?: 0) >= 80))
-            }
-            cards.forEachIndexed { idx, (label, value, warn) ->
+
+            val cpuText = buildString {
+                if (metrics.loadAvg.isNotBlank()) append(metrics.loadAvg)
+                metrics.cpuTempC?.let {
+                    if (isNotEmpty()) append(" · ")
+                    append("${it}°C")
+                }
+            }.ifBlank { "—" }
+            val cpuPct = metrics.cpuTempC ?: ((metrics.loadAvg.split(' ').firstOrNull()?.toFloatOrNull() ?: 0f) * 25f).toInt().coerceIn(0, 100)
+
+            val cards = listOf(
+                Triple("RAM", metrics.ramPct?.let { "$it%" } ?: "—", metrics.ramPct ?: 0),
+                Triple("Swap", metrics.swapPct?.let { "$it%" } ?: "—", metrics.swapPct ?: 0),
+                Triple("Disk /", metrics.diskPct?.let { "$it%" } ?: "—", metrics.diskPct ?: 0),
+                Triple("CPU", cpuText, cpuPct)
+            )
+            cards.forEachIndexed { idx, (label, valText, pct) ->
                 serverRow.addView(
-                    metricCard(label, value, warn),
+                    metricBarCard(label, valText, pct),
                     LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                         if (idx < cards.lastIndex) marginEnd = dp(6)
                     }
                 )
             }
-            root.addView(
+            sheet.container.addView(
                 serverRow,
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                     bottomMargin = dp(10)
@@ -220,8 +166,8 @@ class HealthDialog(
             )
         }
 
-        // 4. Wall Panel Telemetry row
-        root.addView(sectionLabel("Wall Panel"))
+        // Wall Panel Telemetry Bento
+        sheet.container.addView(PanelSheet.sectionTitle(context, "Wall Panel Telemetry", topDp = 4))
         val panelRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
         val batText = "${battery.levelPct}% · ${if (battery.isPlugged) "AC" else "Bat"}"
         val batWarn = !battery.isPlugged && battery.levelPct <= 20
@@ -238,17 +184,12 @@ class HealthDialog(
         panelRow.addView(metricCard("Battery", batText, batWarn), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
         panelRow.addView(metricCard("Thermal", thermalText, thermalWarn), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
         panelRow.addView(metricCard("Display", displayText, false), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        root.addView(
-            panelRow,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                if (!summary?.actions.isNullOrEmpty()) bottomMargin = dp(10)
-            }
-        )
+        sheet.container.addView(panelRow)
 
-        // 5. Quick Actions row
+        // Quick Actions
         val actions = summary?.actions.orEmpty().take(4)
         if (actions.isNotEmpty()) {
-            root.addView(sectionLabel("Quick Actions"))
+            sheet.container.addView(PanelSheet.sectionTitle(context, "Quick Actions", topDp = 12))
             val actRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
             actions.forEachIndexed { idx, act ->
                 val pill = TextView(context).apply {
@@ -281,34 +222,66 @@ class HealthDialog(
                     }
                 )
             }
-            root.addView(actRow)
+            sheet.container.addView(actRow)
         }
 
-        d.setContentView(frame)
-        d.setCanceledOnTouchOutside(true)
-        d.window?.apply {
-            setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT)
-            setGravity(Gravity.TOP)
-        }
-        d.setOnDismissListener {
-            dialog = null
-            onDismissed()
-        }
-        d.show()
+        sheet.dialog.show()
     }
 
-    private fun sectionLabel(title: String): TextView = TextView(context).apply {
-        text = title
-        textSize = 11.5f
-        typeface = Typeface.DEFAULT_BOLD
-        setTextColor(col(R.color.fg_muted))
-        setPadding(0, 0, 0, dp(5))
+    private fun metricBarCard(label: String, value: String, pct: Int): LinearLayout {
+        val clamped = pct.coerceIn(0, 100)
+        val warn = clamped >= 80
+        return LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_tile)
+            setPadding(dp(10), dp(9), dp(10), dp(9))
+            addView(TextView(context).apply {
+                text = label
+                textSize = 11f
+                setTextColor(col(R.color.fg_muted))
+                setSingleLine(true)
+            })
+            addView(TextView(context).apply {
+                text = value
+                textSize = 14f
+                typeface = Typeface.MONOSPACE
+                setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+                setTextColor(col(if (warn) R.color.danger_text else R.color.fg_primary))
+                setSingleLine(true)
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(0, dp(2), 0, dp(6))
+            })
+
+            val barTrack = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(2).toFloat()
+                    setColor(col(R.color.bar_track))
+                }
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(3))
+            }
+            if (clamped > 0) {
+                barTrack.addView(View(context).apply {
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(2).toFloat()
+                        setColor(col(if (warn) R.color.danger_text else R.color.accent))
+                    }
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, clamped.toFloat())
+                })
+            }
+            if (clamped < 100) {
+                barTrack.addView(View(context).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, (100 - clamped).toFloat())
+                })
+            }
+            addView(barTrack)
+        }
     }
 
     private fun metricCard(label: String, value: String, warn: Boolean): LinearLayout = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         setBackgroundResource(R.drawable.bg_tile)
-        setPadding(dp(10), dp(8), dp(10), dp(8))
+        setPadding(dp(10), dp(9), dp(10), dp(9))
         addView(
             TextView(context).apply {
                 text = label

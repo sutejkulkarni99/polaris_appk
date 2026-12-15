@@ -17,12 +17,12 @@
         android:maxLines="1"
         android:text="Now"
         android:textColor="@color/fg_muted"
-        android:textSize="12sp" />
+        android:textSize="11.5sp" />
 
     <com.quietpanel.app.ui.WeatherIconView
         android:id="@+id/slotIcon"
-        android:layout_width="32dp"
-        android:layout_height="32dp"
+        android:layout_width="30dp"
+        android:layout_height="30dp"
         android:layout_marginTop="4dp"
         android:layout_marginBottom="4dp" />
 
@@ -35,20 +35,19 @@
         android:maxLines="1"
         android:text="--°"
         android:textColor="@color/fg_primary"
-        android:textSize="15sp"
+        android:textSize="14.5sp"
         android:textStyle="bold" />
 
-    <FrameLayout
-        android:layout_width="36dp"
-        android:layout_height="3dp"
-        android:layout_marginTop="5dp"
-        android:background="@color/bar_track">
-
-        <View
-            android:id="@+id/slotPrecipBar"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:background="@color/sky" />
-    </FrameLayout>
+    <TextView
+        android:id="@+id/slotPrecipText"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:fontFamily="monospace"
+        android:fontFeatureSettings="tnum"
+        android:maxLines="1"
+        android:textColor="@color/sky"
+        android:textSize="10.5sp"
+        android:visibility="invisible" />
 
 </LinearLayout>

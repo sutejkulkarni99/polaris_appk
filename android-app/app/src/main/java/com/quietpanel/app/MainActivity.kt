@@ -17,6 +17,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.webkit.WebSettings
@@ -29,6 +30,7 @@ import com.quietpanel.app.data.DataSource
 import com.quietpanel.app.data.PanelPrefs
 import com.quietpanel.app.data.PanelRepository
 import com.quietpanel.app.data.PanelSummary
+import com.quietpanel.app.data.SmartDevice
 import com.quietpanel.app.databinding.ActivityMainBinding
 import com.quietpanel.app.sensor.AmbientBrightnessController
 import com.quietpanel.app.sensor.BatterySafetyMonitor
@@ -36,7 +38,6 @@ import com.quietpanel.app.ui.AgendaDialog
 import com.quietpanel.app.ui.ClockWeatherController
 import com.quietpanel.app.ui.ControlsDialog
 import com.quietpanel.app.ui.HealthDialog
-import com.quietpanel.app.ui.SceneGestures
 import com.quietpanel.app.ui.SettingsDialog
 import com.quietpanel.app.ui.ShoppingDialog
 import com.quietpanel.app.ui.SmartHomeDialog
@@ -55,7 +56,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var uiController: ClockWeatherController
     private lateinit var brightnessController: AmbientBrightnessController
     private lateinit var batteryMonitor: BatterySafetyMonitor
-    private lateinit var controlsDialog: ControlsDialog
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var currentSummary: PanelSummary? = null
@@ -121,7 +121,15 @@ class MainActivity : AppCompatActivity() {
 
         prefs = PanelPrefs(this)
         repository = PanelRepository(this, prefs)
-        uiController = ClockWeatherController(this, binding, prefs)
+        uiController = ClockWeatherController(
+            context = this,
+            binding = binding,
+            prefs = prefs,
+            onExpandTransit = { showTransitManual(refetch = true) },
+            onToggleQuickDevice = { dev -> toggleQuickDevice(dev) },
+            onOpenTimersSheet = { openTimers() },
+            onOpenControlsSheet = { openControls() }
+        )
 
         brightnessController = AmbientBrightnessController(this, window) { light ->
             uiController.applyNightVisuals(light.isNight, light.visualDimAlpha, light.isBlackout)
@@ -134,98 +142,33 @@ class MainActivity : AppCompatActivity() {
             updateTopBadges()
         }
 
-        controlsDialog = ControlsDialog(
-            context = this,
-            prefs = prefs,
-            appVersion = repository.appVersion,
-            isUpdateAvailable = { repository.isUpdateAvailable(it) },
-            onInstallUpdate = { downloadAndInstallUpdate() },
-            onOpenTimers = { openTimers() },
-            onOpenShopping = { openShopping() },
-            onOpenHealth = { openHealth() },
-            onSwitchScene = {
-                val next = if (uiController.currentScene == ClockWeatherController.Scene.CLOCK) {
-                    ClockWeatherController.Scene.WEATHER
-                } else {
-                    ClockWeatherController.Scene.CLOCK
-                }
-                uiController.switchTo(next)
-            },
-            onCycleOrientation = { applyOrientation() },
-            onOpenSlideshow = {
-                if (!showSlideshow()) {
-                    Toast.makeText(this, "Set Immich frame_url in Polaris to use slideshow", Toast.LENGTH_SHORT).show()
-                }
-            },
-            onOpenSmartHome = {
-                isDialogOpen = true
-                syncWakeOverride()
-                SmartHomeDialog(
-                    context = this,
-                    repository = repository,
-                    onBackToControls = {
-                        isDialogOpen = false
-                        syncWakeOverride()
-                        openControls()
-                    },
-                    onRefreshNeeded = { refreshSummary() },
-                    onDismissed = {
-                        isDialogOpen = false
-                        syncWakeOverride()
-                    }
-                ).show(currentSummary?.smartDevices.orEmpty(), currentSummary?.actions.orEmpty())
-            },
-            onOpenSettings = {
-                isDialogOpen = true
-                syncWakeOverride()
-                SettingsDialog(
-                    this,
-                    prefs,
-                    repository,
-                    wakeStatus = voice.wakeStatus,
-                    voiceStatus = voice.localStatus,
-                    onRunSetup = { openSetup() },
-                    latestVersion = currentSummary?.latestVersion.orEmpty(),
-                    onInstallUpdate = { downloadAndInstallUpdate() }
-                ) {
-                    isDialogOpen = false
-                    syncWakeOverride()
-                    brightnessController.setNightBlackoutEnabled(prefs.nightBlackout)
-                    voice.onSettingsChanged()
-                    ensurePermissions(force = true)
-                    location.refresh()
-                    refreshSummary()
-                }.show()
-            },
-            onRefreshNow = { refreshSummary() },
-            onPreferencesChanged = {
-                brightnessController.setAutoDimEnabled(prefs.sensorDimEnabled)
-                brightnessController.setNightBlackoutEnabled(prefs.nightBlackout)
-                uiController.forceRelayout()
-                uiController.tickClock(Date())
-                uiController.updateCycleThread()
+        binding.rootContainer.setOnClickListener {
+            if (brightnessController.isBlackoutActive()) {
+                brightnessController.triggerTemporaryWake(15_000L)
             }
-        )
-
-        val gestures = SceneGestures(
-            context = this,
-            onToggleScene = {
-                if (brightnessController.isBlackoutActive()) {
-                    brightnessController.triggerTemporaryWake(15_000L)
-                } else {
-                    val next = if (uiController.currentScene == ClockWeatherController.Scene.CLOCK) {
-                        ClockWeatherController.Scene.WEATHER
-                    } else {
-                        ClockWeatherController.Scene.CLOCK
-                    }
-                    uiController.switchTo(next)
-                }
-            },
-            onOpenControls = { openControls() },
-            onUserActivity = { lastTouchMs = System.currentTimeMillis() }
-        )
-
-        binding.driftContainer.setOnTouchListener(gestures)
+        }
+        binding.clockInclude.clockRoot.setOnClickListener {
+            lastTouchMs = System.currentTimeMillis()
+            if (brightnessController.isBlackoutActive()) {
+                brightnessController.triggerTemporaryWake(15_000L)
+            } else {
+                uiController.togglePureClockMode()
+            }
+        }
+        binding.clockInclude.clockRoot.setOnLongClickListener {
+            openControls()
+            true
+        }
+        binding.contextDeckCard.onSwipe = { dir ->
+            lastTouchMs = System.currentTimeMillis()
+            if (brightnessController.isBlackoutActive()) {
+                brightnessController.triggerTemporaryWake(15_000L)
+            } else {
+                uiController.cycleDeckPage(dir, fromUser = true)
+            }
+        }
+        binding.contextDeckCard.onLongPress = { openControls() }
+        binding.controlsChip.setOnClickListener { openControls() }
         binding.handleTouchArea.setOnClickListener { openControls() }
         binding.topLeftBadge.setOnClickListener { refreshSummary() }
 
@@ -236,7 +179,12 @@ class MainActivity : AppCompatActivity() {
         }
         binding.slideshowTouchScrim.setOnClickListener { hideSlideshow() }
 
-        location = LocationHelper(this, prefs)
+        location = LocationHelper(this, prefs).apply {
+            onLocationUpdated = {
+                refreshSummary()
+                if (prefs.serverUrl.isNotBlank()) fetchTransitNow()
+            }
+        }
         voice = VoiceController(
             activity = this,
             binding = binding,
@@ -318,6 +266,16 @@ class MainActivity : AppCompatActivity() {
         ensurePermissions(force = false)
         voice.onResume()
         if (prefs.proximityWave && prefs.voiceEnabled) proximity.start()
+        if (prefs.serverUrl.isNotBlank() && transitData == null && !transitFetching) {
+            fetchTransitBackground()
+        }
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            lastTouchMs = System.currentTimeMillis()
+        }
+        return super.dispatchTouchEvent(ev)
     }
 
     override fun onPause() {
@@ -346,37 +304,10 @@ class MainActivity : AppCompatActivity() {
         transitTick()
         brightnessController.recompute(snap = false)
 
+        uiController.evaluateSmartDeck(inTransitWindow(), transitData != null, voice.keeper)
+        uiController.syncQuickDeck(voice.keeper, currentSummary?.smartDevices.orEmpty())
+
         val light = brightnessController.currentLightState()
-        val nightPaused = light.isNight && prefs.nightLockClock && uiController.currentScene == ClockWeatherController.Scene.CLOCK
-
-        if (prefs.autoCycle && !slideshowActive && !isDialogOpen && !nightPaused) {
-            uiController.elapsedSec++
-            val limit = if (uiController.currentScene == ClockWeatherController.Scene.CLOCK) {
-                prefs.clockDurSec
-            } else {
-                prefs.wxDurSec
-            }
-            if (transitInRotation) {
-                // departures board is up as the 3rd screen
-            } else if (uiController.elapsedSec >= limit && uiController.currentScene == ClockWeatherController.Scene.WEATHER &&
-                inTransitWindow() && transitData != null) {
-                transitInRotation = true
-                transitElapsed = 0
-                transitStop = ""; transitArrivals = false
-                transit.bind(transitData, "", false)
-                transit.show()
-            } else if (uiController.elapsedSec >= limit) {
-                val next = if (uiController.currentScene == ClockWeatherController.Scene.CLOCK) {
-                    ClockWeatherController.Scene.WEATHER
-                } else {
-                    ClockWeatherController.Scene.CLOCK
-                }
-                uiController.switchTo(next)
-            } else {
-                uiController.updateCycleThread()
-            }
-        }
-
         if (slideshowActive && light.isNight) {
             hideSlideshow()
         }
@@ -384,7 +315,7 @@ class MainActivity : AppCompatActivity() {
         val frameUrl = currentSummary?.frameUrl.orEmpty()
         val idleSec = currentSummary?.idleSeconds ?: 120
         if (!slideshowActive && frameUrl.isNotBlank() && !light.isNight && !brightnessController.isBlackoutActive() &&
-            !inTransitWindow() && !transit.isShowing &&
+            !isDialogOpen && !inTransitWindow() && !transit.isShowing &&
             (System.currentTimeMillis() - lastTouchMs) > idleSec * 1000L) {
             showSlideshow()
         }
@@ -484,12 +415,92 @@ class MainActivity : AppCompatActivity() {
     private fun openControls() {
         isDialogOpen = true
         syncWakeOverride()
-        controlsDialog.show(
-            currentScene = uiController.currentScene,
-            light = brightnessController.currentLightState(),
-            battery = batteryMonitor.latestState,
-            summary = currentSummary
-        )
+        ControlsDialog(
+            context = this,
+            repository = repository,
+            currentSummary = currentSummary,
+            onOpenSmartHome = { openSmartHome() },
+            onOpenTimers = { openTimers() },
+            onOpenShopping = { openShopping() },
+            onOpenTransit = { showTransitManual(refetch = true) },
+            onOpenHealth = { openHealth() },
+            onStartSlideshow = {
+                if (!showSlideshow()) {
+                    Toast.makeText(this, "Set Immich frame_url in Polaris to use slideshow", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onSwitchScene = {
+                uiController.cycleDeckPage(1, fromUser = true)
+                if (prefs.pureClockMode) uiController.togglePureClockMode()
+            },
+            onToggleCycle = {
+                prefs.autoCycle = !prefs.autoCycle
+                uiController.updateCycleThread()
+                refreshSummary()
+            },
+            onToggleOrientation = { toggleOrientation() },
+            onOpenSettings = { openSettings() },
+            onInstallUpdate = { downloadAndInstallUpdate() },
+            onDismissed = {
+                isDialogOpen = false
+                syncWakeOverride()
+            }
+        ).show()
+    }
+
+    private fun openSmartHome() {
+        isDialogOpen = true
+        syncWakeOverride()
+        SmartHomeDialog(
+            context = this,
+            repository = repository,
+            onBackToControls = {
+                isDialogOpen = false
+                syncWakeOverride()
+                openControls()
+            },
+            onRefreshNeeded = { refreshSummary() },
+            onDismissed = {
+                isDialogOpen = false
+                syncWakeOverride()
+            }
+        ).show(currentSummary?.smartDevices.orEmpty(), currentSummary?.actions.orEmpty())
+    }
+
+    private fun openSettings() {
+        isDialogOpen = true
+        syncWakeOverride()
+        SettingsDialog(
+            context = this,
+            prefs = prefs,
+            repository = repository,
+            wakeStatus = voice.wakeStatus,
+            voiceStatus = voice.localStatus,
+            onRunSetup = { openSetup() },
+            latestVersion = currentSummary?.latestVersion.orEmpty(),
+            onInstallUpdate = { downloadAndInstallUpdate() },
+            onDismissed = {
+                isDialogOpen = false
+                syncWakeOverride()
+            }
+        ) {
+            isDialogOpen = false
+            syncWakeOverride()
+            brightnessController.setAutoDimEnabled(prefs.sensorDimEnabled)
+            brightnessController.setNightBlackoutEnabled(prefs.nightBlackout)
+            uiController.forceRelayout()
+            uiController.tickClock(Date())
+            uiController.updateCycleThread()
+            voice.onSettingsChanged()
+            ensurePermissions(force = true)
+            location.refresh()
+            refreshSummary()
+        }.show()
+    }
+
+    private fun toggleOrientation() {
+        prefs.orientationMode = (prefs.orientationMode + 1) % 4
+        applyOrientation()
     }
 
     private fun openTimers() {
@@ -499,12 +510,36 @@ class MainActivity : AppCompatActivity() {
         TimerDialog(
             context = this,
             keeper = voice.keeper,
-            onChanged = { voice.tick() },
+            onChanged = {
+                voice.tick()
+                uiController.syncQuickDeck(voice.keeper, currentSummary?.smartDevices.orEmpty())
+            },
             onDismissed = {
                 isDialogOpen = false
                 syncWakeOverride()
             }
         ).show()
+    }
+
+    private fun toggleQuickDevice(device: SmartDevice) {
+        if (!device.interactive) {
+            Toast.makeText(this, "Connect Polaris with smart-home endpoints to control bulbs", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val targetOn = !device.isOn
+        currentSummary?.let { cur ->
+            val updated = cur.smartDevices.map { d ->
+                if (d.id == device.id) d.copy(isOn = targetOn, subtitle = if (targetOn) "On" else "Off") else d
+            }
+            currentSummary = cur.copy(smartDevices = updated)
+            uiController.syncQuickDeck(voice.keeper, updated)
+        }
+        repository.toggleSmartDeviceAsync(device) { ok, err ->
+            mainHandler.post {
+                if (ok) refreshSummary()
+                else if (!err.isNullOrBlank()) Toast.makeText(this, err, Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     private fun openShopping() {
@@ -559,25 +594,31 @@ class MainActivity : AppCompatActivity() {
 
     private fun transitTick() {
         val now = System.currentTimeMillis()
-        val wanted = inTransitWindow() || transit.isShowing
+        val wanted = inTransitWindow() || transit.isShowing ||
+            uiController.currentDeckPage == ClockWeatherController.DeckPage.COMMUTE ||
+            transitData == null
         if (wanted && !transitFetching && now - lastTransitFetchMs > 60_000L && prefs.serverUrl.isNotBlank()) {
-            transitFetching = true
-            lastTransitFetchMs = now
-            val stop = if (transit.isShowing) transitStop else ""
-            val arr = transit.isShowing && transitArrivals
-            repository.fetchTransitAsync(stop, arr) { data ->
-                mainHandler.post {
-                    transitFetching = false
-                    if (data != null) transitData = data
-                    if (transit.isShowing) transit.bind(transitData, transitStop, transitArrivals)
-                }
-            }
+            fetchTransitBackground()
         }
-        if (transitInRotation) {
-            transitElapsed++
-            if (transitElapsed >= prefs.transitDurSec || !inTransitWindow()) endTransit()
-        } else if (transit.isShowing && transitManualUntil in 1L until now) {
+        if (transit.isShowing && transitManualUntil in 1L until now) {
             endTransit()
+        }
+    }
+
+    private fun fetchTransitBackground() {
+        transitFetching = true
+        lastTransitFetchMs = System.currentTimeMillis()
+        val stop = if (transit.isShowing) transitStop else ""
+        val arr = transit.isShowing && transitArrivals
+        repository.fetchTransitAsync(stop, arr) { data ->
+            mainHandler.post {
+                transitFetching = false
+                if (data != null) {
+                    transitData = data
+                    uiController.bindTransitDeck(data)
+                }
+                if (transit.isShowing) transit.bind(transitData, transitStop, transitArrivals)
+            }
         }
     }
 
@@ -601,20 +642,23 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun fetchTransitNow() {
-        transit.bind(transitData, transitStop, transitArrivals, loading = true)
+        if (transit.isShowing) transit.bind(transitData, transitStop, transitArrivals, loading = true)
         transitFetching = true
         lastTransitFetchMs = System.currentTimeMillis()
         repository.fetchTransitAsync(transitStop, transitArrivals) { data ->
             mainHandler.post {
                 transitFetching = false
-                if (data != null) transitData = data
+                if (data != null) {
+                    transitData = data
+                    uiController.bindTransitDeck(data)
+                }
                 if (transit.isShowing) transit.bind(transitData, transitStop, transitArrivals)
             }
         }
     }
 
     private fun savePrefs(body: JSONObject) {
-        repository.setDevicePrefsAsync(body) { _ -> mainHandler.post { if (transit.isShowing) fetchTransitNow() } }
+        repository.setDevicePrefsAsync(body) { _ -> mainHandler.post { if (transit.isShowing || uiController.currentDeckPage == ClockWeatherController.DeckPage.COMMUTE) fetchTransitNow() } }
     }
 
     private fun openSetup() {
@@ -634,10 +678,7 @@ class MainActivity : AppCompatActivity() {
         transit.hide()
         transitManualUntil = 0L
         transitStop = ""; transitArrivals = false
-        if (transitInRotation) {
-            transitInRotation = false
-            uiController.switchTo(ClockWeatherController.Scene.CLOCK)
-        }
+        transitInRotation = false
         lastTouchMs = System.currentTimeMillis()
     }
 
@@ -662,7 +703,10 @@ class MainActivity : AppCompatActivity() {
         if (binding.slideshowWebView.url != url) {
             binding.slideshowWebView.loadUrl(url)
         }
+        binding.slideshowOverlay.animate().cancel()
+        binding.slideshowOverlay.alpha = 0f
         binding.slideshowOverlay.visibility = View.VISIBLE
+        binding.slideshowOverlay.animate().alpha(1f).setDuration(350L).start()
         slideshowActive = true
         binding.slideshowHint.alpha = 1f
         mainHandler.postDelayed({

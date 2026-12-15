@@ -1,289 +1,301 @@
 package com.quietpanel.app.ui
 
-import android.annotation.SuppressLint
-import android.app.Dialog
 import android.content.Context
-import android.os.Handler
-import android.os.Looper
+import android.content.res.ColorStateList
+import android.graphics.Typeface
+import android.text.TextUtils
 import android.view.Gravity
-import android.view.LayoutInflater
-import android.view.MotionEvent
+import android.view.HapticFeedbackConstants
 import android.view.View
-import android.view.WindowManager
+import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import androidx.core.widget.ImageViewCompat
 import com.quietpanel.app.R
 import com.quietpanel.app.data.DataSource
 import com.quietpanel.app.data.PanelPrefs
+import com.quietpanel.app.data.PanelRepository
 import com.quietpanel.app.data.PanelSummary
-import com.quietpanel.app.databinding.DialogControlsBinding
-import com.quietpanel.app.sensor.AmbientBrightnessController
-import com.quietpanel.app.sensor.BatterySafetyMonitor
-import java.util.Locale
+import com.quietpanel.app.voice.TimeKeeper
 
 class ControlsDialog(
     private val context: Context,
-    private val prefs: PanelPrefs,
-    private val onSwitchScene: () -> Unit,
-    private val onCycleOrientation: () -> Unit,
-    private val onOpenSlideshow: () -> Unit,
+    private val repository: PanelRepository,
+    private val currentSummary: PanelSummary?,
     private val onOpenSmartHome: () -> Unit,
+    private val onOpenTimers: () -> Unit,
+    private val onOpenShopping: () -> Unit,
+    private val onOpenTransit: () -> Unit,
+    private val onOpenHealth: () -> Unit,
+    private val onStartSlideshow: () -> Unit,
+    private val onSwitchScene: () -> Unit,
+    private val onToggleCycle: () -> Unit,
+    private val onToggleOrientation: () -> Unit,
     private val onOpenSettings: () -> Unit,
-    private val onRefreshNow: () -> Unit,
-    private val onPreferencesChanged: () -> Unit,
-    private val appVersion: String = "",
-    private val isUpdateAvailable: (String) -> Boolean = { false },
     private val onInstallUpdate: () -> Unit = {},
-    private val onOpenTimers: () -> Unit = {},
-    private val onOpenShopping: () -> Unit = {},
-    private val onOpenHealth: () -> Unit = {}
+    private val onDismissed: () -> Unit = {}
 ) {
+    private data class BentoTile(
+        val iconRes: Int,
+        val title: String,
+        val subtitle: String,
+        val active: Boolean = false,
+        val subtitleColor: Int? = null,
+        val action: () -> Unit
+    )
 
-    private var dialog: Dialog? = null
-    private var binding: DialogControlsBinding? = null
-    private val handler = Handler(Looper.getMainLooper())
-    private val autoDismissRunnable = Runnable { dismiss() }
+    private fun dp(v: Int): Int = PanelSheet.dp(context, v)
+    private fun col(id: Int): Int = ContextCompat.getColor(context, id)
 
-    private val orientLabels = arrayOf("Auto", "Landscape", "Portrait", "Rev Land")
+    fun show() {
+        val prefs = PanelPrefs(context)
+        val keeper = TimeKeeper(context, prefs)
+        val sheet = PanelSheet.create(
+            context = context,
+            autoCloseMs = 25_000L,
+            onDismissed = onDismissed
+        )
 
-    fun show(
-        currentScene: ClockWeatherController.Scene,
-        light: AmbientBrightnessController.LightState,
-        battery: BatterySafetyMonitor.BatteryState,
-        summary: PanelSummary?
-    ) {
-        dismiss()
-        val b = DialogControlsBinding.inflate(LayoutInflater.from(context))
-        binding = b
+        val verText = if (repository.appVersion.isNotBlank()) "v${repository.appVersion}" else "Panel"
+        val connText = if (currentSummary?.source == DataSource.POLARIS) "Connected" else "Offline"
 
-        val d = Dialog(context, R.style.Theme_QuietPanel_Dialog).apply {
-            setContentView(b.root)
-            setCanceledOnTouchOutside(true)
-            window?.apply {
-                setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT)
-                setGravity(Gravity.TOP)
-            }
-        }
-        dialog = d
-
-        b.btnClose.setOnClickListener { dismiss() }
-        b.btnSettings.setOnClickListener {
-            dismiss()
+        val settingsBtn = PanelSheet.iconButton(context, R.drawable.ic_settings, "Settings") {
+            sheet.dismiss()
             onOpenSettings()
         }
-        b.btnReload.setOnClickListener {
-            armAutoClose()
-            onRefreshNow()
-        }
-        b.tileSlideshow.setOnClickListener {
-            dismiss()
-            onOpenSlideshow()
-        }
-        b.tileSmartHome.setOnClickListener {
-            dismiss()
-            onOpenSmartHome()
-        }
-        b.btnOpenTimers.setOnClickListener {
-            dismiss()
-            onOpenTimers()
-        }
-        b.btnOpenShopping.setOnClickListener {
-            dismiss()
-            onOpenShopping()
-        }
-        b.btnOpenHealth.setOnClickListener {
-            dismiss()
-            onOpenHealth()
-        }
-        b.tileOrientation.setOnClickListener {
-            armAutoClose()
-            prefs.orientationMode = (prefs.orientationMode + 1) % 4
-            onCycleOrientation()
-            syncUi(currentScene, light, battery, summary)
-        }
-        b.btnSwitchScene.setOnClickListener {
-            dismiss()
-            onSwitchScene()
-        }
-        b.btnAutoCycle.setOnClickListener {
-            armAutoClose()
-            prefs.autoCycle = !prefs.autoCycle
-            onPreferencesChanged()
-            syncUi(currentScene, light, battery, summary)
-        }
-        b.btnSecToggle.setOnClickListener {
-            armAutoClose()
-            prefs.showSeconds = !prefs.showSeconds
-            onPreferencesChanged()
-            syncUi(currentScene, light, battery, summary)
-        }
-        b.btnNightLock.setOnClickListener {
-            armAutoClose()
-            prefs.nightLockClock = !prefs.nightLockClock
-            onPreferencesChanged()
-            syncUi(currentScene, light, battery, summary)
-        }
-        b.btnSensorDim.setOnClickListener {
-            armAutoClose()
-            prefs.sensorDimEnabled = !prefs.sensorDimEnabled
-            onPreferencesChanged()
-            syncUi(currentScene, light, battery, summary)
-        }
 
-        bindRepeater(b.btnClkMinus) {
-            stepDuration(isClock = true, dir = -1)
-            syncUi(currentScene, light, battery, summary)
-        }
-        bindRepeater(b.btnClkPlus) {
-            stepDuration(isClock = true, dir = 1)
-            syncUi(currentScene, light, battery, summary)
-        }
-        bindRepeater(b.btnWxMinus) {
-            stepDuration(isClock = false, dir = -1)
-            syncUi(currentScene, light, battery, summary)
-        }
-        bindRepeater(b.btnWxPlus) {
-            stepDuration(isClock = false, dir = 1)
-            syncUi(currentScene, light, battery, summary)
-        }
+        sheet.container.addView(
+            PanelSheet.header(
+                context = context,
+                title = "Command Center",
+                subtitle = "$verText · $connText",
+                trailingViews = listOf(settingsBtn),
+                onClose = { sheet.dismiss() }
+            )
+        )
 
-        syncUi(currentScene, light, battery, summary)
-        d.setOnDismissListener {
-            handler.removeCallbacks(autoDismissRunnable)
-            binding = null
-        }
-        d.show()
-        armAutoClose()
-    }
-
-    fun dismiss() {
-        handler.removeCallbacks(autoDismissRunnable)
-        dialog?.dismiss()
-        dialog = null
-    }
-
-    private fun armAutoClose() {
-        handler.removeCallbacks(autoDismissRunnable)
-        handler.postDelayed(autoDismissRunnable, 14_000L)
-    }
-
-    private fun stepDuration(isClock: Boolean, dir: Int) {
-        armAutoClose()
-        if (isClock) {
-            val cur = prefs.clockDurSec
-            val delta = if (dir > 0) (if (cur < 30) 5 else if (cur < 120) 15 else 30) else (if (cur <= 30) -5 else if (cur <= 120) -15 else -30)
-            prefs.clockDurSec = (cur + delta).coerceIn(5, 300)
-        } else {
-            val cur = prefs.wxDurSec
-            val delta = if (dir > 0) (if (cur < 30) 5 else if (cur < 120) 15 else 30) else (if (cur <= 30) -5 else if (cur <= 120) -15 else -30)
-            prefs.wxDurSec = (cur + delta).coerceIn(5, 180)
-        }
-        onPreferencesChanged()
-    }
-
-    @SuppressLint("ClickableViewAccessibility")
-    private fun bindRepeater(btn: View, action: () -> Unit) {
-        var repeating = false
-        val repeatRunnable = object : Runnable {
-            override fun run() {
-                repeating = true
-                action()
-                handler.postDelayed(this, 130L)
-            }
-        }
-        btn.setOnTouchListener { _, ev ->
-            when (ev.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    repeating = false
-                    handler.postDelayed(repeatRunnable, 360L)
+        if (currentSummary != null && repository.isUpdateAvailable(currentSummary.latestVersion)) {
+            val updatePill = PanelSheet.pill(
+                context = context,
+                label = "⬇ Update v${currentSummary.latestVersion}",
+                active = true
+            ) {
+                sheet.dismiss()
+                onInstallUpdate()
+            }.apply {
+                typeface = Typeface.DEFAULT_BOLD
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(36)
+                ).apply {
+                    bottomMargin = dp(10)
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    handler.removeCallbacks(repeatRunnable)
-                    if (!repeating && ev.actionMasked == MotionEvent.ACTION_UP) {
-                        action()
+            }
+            sheet.container.addView(updatePill)
+        }
+
+        val activeLights = currentSummary?.smartDevices?.count { it.isOn } ?: 0
+        val timerBadge = keeper.badgeText()
+        val shoppingCount = currentSummary?.shoppingCount
+        val downCount = currentSummary?.downServices?.size ?: 0
+
+        val tiles = listOf(
+            BentoTile(
+                iconRes = R.drawable.ic_bulb,
+                title = "Smart Home",
+                subtitle = if (activeLights > 0) "$activeLights on" else "Standby",
+                active = activeLights > 0,
+                action = onOpenSmartHome
+            ),
+            BentoTile(
+                iconRes = R.drawable.ic_timer,
+                title = "Timers",
+                subtitle = timerBadge ?: "Start timer",
+                active = timerBadge != null,
+                action = onOpenTimers
+            ),
+            BentoTile(
+                iconRes = R.drawable.ic_cart,
+                title = "Shopping",
+                subtitle = if (shoppingCount != null) "$shoppingCount items" else "View list",
+                action = onOpenShopping
+            ),
+            BentoTile(
+                iconRes = R.drawable.ic_train,
+                title = "Departures",
+                subtitle = "Live board",
+                action = onOpenTransit
+            ),
+            BentoTile(
+                iconRes = R.drawable.ic_slideshow,
+                title = "Photo Frame",
+                subtitle = "Start slideshow",
+                action = onStartSlideshow
+            ),
+            BentoTile(
+                iconRes = R.drawable.ic_server,
+                title = "System Health",
+                subtitle = if (downCount > 0) "$downCount down" else "All nominal",
+                subtitleColor = col(if (downCount > 0) R.color.danger_text else R.color.emerald),
+                action = onOpenHealth
+            )
+        )
+
+        val rows = tiles.chunked(2)
+        rows.forEachIndexed { rowIdx, pair ->
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = if (rowIdx < rows.lastIndex) dp(8) else dp(12)
+                }
+            }
+            pair.forEachIndexed { colIdx, item ->
+                val card = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setBackgroundResource(if (item.active) R.drawable.bg_pill_active else R.drawable.bg_tile)
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    layoutParams = LinearLayout.LayoutParams(0, dp(78), 1f).apply {
+                        if (colIdx == 0) marginEnd = dp(8)
+                    }
+                    setOnClickListener {
+                        performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        sheet.dismiss()
+                        item.action()
                     }
                 }
+                val icon = ImageView(context).apply {
+                    setImageResource(item.iconRes)
+                    if (item.active) {
+                        ImageViewCompat.setImageTintList(this, ColorStateList.valueOf(col(R.color.accent)))
+                    }
+                    layoutParams = LinearLayout.LayoutParams(dp(24), dp(24)).apply {
+                        marginEnd = dp(10)
+                    }
+                }
+                val textCol = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                textCol.addView(TextView(context).apply {
+                    text = item.title
+                    textSize = 13.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(col(R.color.fg_primary))
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+                textCol.addView(TextView(context).apply {
+                    text = item.subtitle
+                    textSize = 11f
+                    typeface = Typeface.MONOSPACE
+                    setTextColor(item.subtitleColor ?: col(if (item.active) R.color.accent else R.color.fg_muted))
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    setPadding(0, dp(2), 0, 0)
+                })
+                card.addView(icon)
+                card.addView(textCol)
+                row.addView(card)
             }
-            true
+            sheet.container.addView(row)
         }
-    }
 
-    private fun syncUi(
-        currentScene: ClockWeatherController.Scene,
-        light: AmbientBrightnessController.LightState,
-        battery: BatterySafetyMonitor.BatteryState,
-        summary: PanelSummary?
-    ) {
-        val b = binding ?: return
-        val luxPart = if (light.lux != null) {
-            val formatted = if (light.lux >= 10) "${light.lux.toInt()} lx" else String.format(Locale.US, "%.1f lx", light.lux)
-            "$formatted · ${(light.screenBrightness * 100).toInt()}%"
-        } else {
-            "${if (light.isNight) "Night" else "Day"} · ${(light.screenBrightness * 100).toInt()}%"
+        // Bottom Segmented Action Strip
+        val actionStrip = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
         }
-        val linkPart = when (summary?.source) {
-            DataSource.POLARIS -> "Polaris"
-            DataSource.OPEN_METEO -> "Open-Meteo"
-            DataSource.CACHE -> "Cached"
-            else -> "Offline"
-        }
-        val batPart = String.format(Locale.US, "%d%% %.0f°C", battery.levelPct, battery.tempC)
-        val verPart = if (appVersion.isNotBlank()) " · v$appVersion" else ""
-        val hasUpdate = summary != null && isUpdateAvailable(summary.latestVersion)
-        val updPart = if (hasUpdate) " · ⬇ Update v${summary!!.latestVersion}" else ""
-        b.ctrlStatusLine.text = "$luxPart · Bat $batPart · $linkPart$verPart$updPart"
-        if (hasUpdate) {
-            b.ctrlStatusLine.setTextColor(ContextCompat.getColor(context, R.color.accent))
-            b.ctrlStatusLine.setOnClickListener {
-                dismiss()
-                onInstallUpdate()
+
+        val switchScenePill = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setBackgroundResource(R.drawable.bg_pill)
+            setPadding(dp(8), 0, dp(8), 0)
+            layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(6) }
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                sheet.armAutoClose()
+                onSwitchScene()
             }
-        } else {
-            b.ctrlStatusLine.setTextColor(ContextCompat.getColor(context, R.color.fg_muted))
-            b.ctrlStatusLine.setOnClickListener(null)
         }
+        switchScenePill.addView(ImageView(context).apply {
+            setImageResource(R.drawable.ic_expand)
+            ImageViewCompat.setImageTintList(this, ColorStateList.valueOf(col(R.color.fg_soft)))
+            layoutParams = LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginEnd = dp(5) }
+        })
+        switchScenePill.addView(TextView(context).apply {
+            text = "Switch Scene"
+            textSize = 12f
+            setTextColor(col(R.color.fg_soft))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        })
 
-        b.tileSlideSub.text = when {
-            summary?.frameAlbumCount != null -> "${summary.frameAlbumCount} photos"
-            !summary?.frameUrl.isNullOrBlank() -> "Ready"
-            else -> "Not set"
+        lateinit var cyclePill: TextView
+        fun refreshCyclePill() {
+            val active = prefs.autoCycle
+            cyclePill.text = "Cycle: ${if (active) "On" else "Off"}"
+            cyclePill.setBackgroundResource(if (active) R.drawable.bg_pill_active else R.drawable.bg_pill)
+            cyclePill.setTextColor(col(if (active) R.color.accent else R.color.fg_soft))
         }
-        val deviceCount = summary?.smartDevices?.size ?: 0
-        b.tileHomeSub.text = if (deviceCount > 0) "$deviceCount devices" else "Standby"
-        b.tileOrientSub.text = orientLabels[prefs.orientationMode]
-
-        val downCount = summary?.downServices?.size ?: 0
-        if (downCount > 0) {
-            b.btnOpenHealth.text = "●  $downCount down"
-            b.btnOpenHealth.setTextColor(ContextCompat.getColor(context, R.color.danger_text))
-        } else {
-            b.btnOpenHealth.text = "●  Health"
-            b.btnOpenHealth.setTextColor(ContextCompat.getColor(context, R.color.fg_soft))
+        cyclePill = TextView(context).apply {
+            textSize = 12f
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(8), 0, dp(8), 0)
+            layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(6) }
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                sheet.armAutoClose()
+                onToggleCycle()
+                refreshCyclePill()
+            }
         }
+        refreshCyclePill()
 
-        b.btnSwitchScene.text = if (currentScene == ClockWeatherController.Scene.CLOCK) "Show weather" else "Show clock"
-        stylePill(b.btnAutoCycle, prefs.autoCycle, "Auto-cycle · ${if (prefs.autoCycle) "On" else "Paused"}")
-        b.txtClkVal.text = formatDurationSec(prefs.clockDurSec)
-        b.txtWxVal.text = formatDurationSec(prefs.wxDurSec)
-
-        stylePill(b.btnSecToggle, prefs.showSeconds, "Seconds · ${if (prefs.showSeconds) "On" else "Off"}")
-        stylePill(b.btnNightLock, prefs.nightLockClock, "Night · ${if (prefs.nightLockClock) "Clock" else "Cycle"}")
-        stylePill(b.btnSensorDim, prefs.sensorDimEnabled, "Sensor · ${if (prefs.sensorDimEnabled) "Auto" else "Full"}")
-    }
-
-    private fun stylePill(tv: TextView, active: Boolean, label: String) {
-        tv.text = label
-        tv.setBackgroundResource(if (active) R.drawable.bg_pill_active else R.drawable.bg_pill)
-        tv.setTextColor(ContextCompat.getColor(context, if (active) R.color.accent else R.color.fg_soft))
-    }
-
-    private fun formatDurationSec(sec: Int): String {
-        return if (sec >= 60) {
-            val m = sec / 60
-            val r = sec % 60
-            if (r == 0) "${m}m" else "${m}m ${r}s"
-        } else {
-            "${sec}s"
+        lateinit var orientPill: TextView
+        fun refreshOrientPill() {
+            val locked = prefs.orientationMode != 0
+            val label = when (prefs.orientationMode) {
+                1 -> "Landscape"
+                2 -> "Portrait"
+                3 -> "Rev Land"
+                else -> "Auto"
+            }
+            orientPill.text = "Rotation: $label"
+            orientPill.setBackgroundResource(if (locked) R.drawable.bg_pill_active else R.drawable.bg_pill)
+            orientPill.setTextColor(col(if (locked) R.color.accent else R.color.fg_soft))
         }
+        orientPill = TextView(context).apply {
+            textSize = 12f
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(8), 0, dp(8), 0)
+            layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f)
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                sheet.armAutoClose()
+                onToggleOrientation()
+                refreshOrientPill()
+            }
+        }
+        refreshOrientPill()
+
+        actionStrip.addView(switchScenePill)
+        actionStrip.addView(cyclePill)
+        actionStrip.addView(orientPill)
+        sheet.container.addView(actionStrip)
+
+        sheet.dialog.show()
     }
 }

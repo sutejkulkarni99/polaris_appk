@@ -26,32 +26,63 @@ class LocationHelper(private val context: Context, private val prefs: PanelPrefs
     private val main = Handler(Looper.getMainLooper())
     private var lastStoredMs = 0L
 
+    var onLocationUpdated: (() -> Unit)? = null
+
     private fun granted(p: String) = ContextCompat.checkSelfPermission(context, p) == PackageManager.PERMISSION_GRANTED
     fun hasPermission(): Boolean = granted(Manifest.permission.ACCESS_FINE_LOCATION) || granted(Manifest.permission.ACCESS_COARSE_LOCATION)
 
     fun storeFixed(lat: Double, lon: Double, acc: Float, label: String) {
-        prefs.lastLat = String.format(Locale.US, "%.5f", lat)
-        prefs.lastLon = String.format(Locale.US, "%.5f", lon)
+        val prevLat = prefs.lastLat.toDoubleOrNull()
+        val prevLon = prefs.lastLon.toDoubleOrNull()
+        val dist = if (prevLat != null && prevLon != null) distanceMeters(prevLat, prevLon, lat, lon) else Double.MAX_VALUE
+
+        val latStr = String.format(Locale.US, "%.5f", lat)
+        val lonStr = String.format(Locale.US, "%.5f", lon)
+        prefs.lastLat = latStr
+        prefs.lastLon = lonStr
+        prefs.standaloneLat = latStr
+        prefs.standaloneLon = lonStr
         prefs.lastAcc = acc
         prefs.posLabel = label
+
+        if (dist > 400.0) prefs.cachedGeoCity = ""
+        if (dist > 200.0) main.post { onLocationUpdated?.invoke() }
     }
 
     private fun accept(loc: Location?) {
-        if (loc == null || prefs.fixedPosition) return
+        if (loc == null) return
         val acc = if (loc.hasAccuracy()) loc.accuracy else 999f
+        val needsBootstrap = prefs.fixedPosition && (prefs.lastLat.isBlank() || prefs.lastLon.isBlank())
+        if (prefs.fixedPosition && !needsBootstrap) return
+        if (needsBootstrap && acc > 100f) return
+
         val stale = System.currentTimeMillis() - lastStoredMs > 2 * 3600_000L
-        if (acc <= 60f || prefs.lastLat.isBlank() || (stale && acc <= 500f)) {
-            prefs.lastLat = String.format(Locale.US, "%.4f", loc.latitude)
-            prefs.lastLon = String.format(Locale.US, "%.4f", loc.longitude)
+        if (needsBootstrap || acc <= 60f || prefs.lastLat.isBlank() || (stale && acc <= 500f)) {
+            val prevLat = prefs.lastLat.toDoubleOrNull()
+            val prevLon = prefs.lastLon.toDoubleOrNull()
+            val dist = if (prevLat != null && prevLon != null) {
+                distanceMeters(prevLat, prevLon, loc.latitude, loc.longitude)
+            } else Double.MAX_VALUE
+
+            val latStr = String.format(Locale.US, "%.4f", loc.latitude)
+            val lonStr = String.format(Locale.US, "%.4f", loc.longitude)
+            prefs.lastLat = latStr
+            prefs.lastLon = lonStr
+            prefs.standaloneLat = latStr
+            prefs.standaloneLon = lonStr
             prefs.lastAcc = acc
             lastStoredMs = System.currentTimeMillis()
+
+            if (dist > 400.0) prefs.cachedGeoCity = ""
+            if (dist > 200.0) main.post { onLocationUpdated?.invoke() }
         }
     }
 
-    /** Periodic refresh (follow-device mode only). */
+    /** Periodic refresh (follow-device mode, or initial bootstrap if panel has no coords yet). */
     @SuppressLint("MissingPermission")
     fun refresh() {
-        if (!prefs.useLocation || prefs.fixedPosition || !hasPermission() || lm == null) return
+        val needsBootstrap = prefs.fixedPosition && (prefs.lastLat.isBlank() || prefs.lastLon.isBlank())
+        if (!prefs.useLocation || (!needsBootstrap && prefs.fixedPosition) || !hasPermission() || lm == null) return
         try {
             val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)
             providers.mapNotNull { p -> try { lm.getLastKnownLocation(p) } catch (_: Exception) { null } }
@@ -101,5 +132,13 @@ class LocationHelper(private val context: Context, private val prefs: PanelPrefs
         }
         if (!any) { finish(); return }
         main.postDelayed({ finish() }, timeoutMs)
+    }
+
+    companion object {
+        fun distanceMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+            val dy = (lat2 - lat1) * 111320.0
+            val dx = (lon2 - lon1) * 111320.0 * kotlin.math.cos(Math.toRadians(lat1))
+            return kotlin.math.hypot(dx, dy)
+        }
     }
 }

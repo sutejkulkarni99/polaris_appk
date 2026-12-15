@@ -1,19 +1,18 @@
 package com.quietpanel.app.ui
 
-import android.app.Dialog
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.View
-import android.view.WindowManager
-import android.widget.FrameLayout
-import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import androidx.core.widget.ImageViewCompat
 import com.quietpanel.app.R
 import com.quietpanel.app.data.CalendarEvent
 
@@ -22,60 +21,33 @@ class AgendaDialog(
     private val onPlanCommute: (String) -> Unit,
     private val onDismissed: () -> Unit = {}
 ) {
-    private var dialog: Dialog? = null
+    private var activeSheet: PanelSheet.SheetHandle? = null
 
-    private fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).toInt()
+    private fun dp(v: Int): Int = PanelSheet.dp(context, v)
     private fun col(id: Int): Int = ContextCompat.getColor(context, id)
 
     fun show(events: List<CalendarEvent>) {
-        dialog?.dismiss()
-        val d = Dialog(context, R.style.Theme_QuietPanel_Dialog)
-        dialog = d
-
-        val frame = FrameLayout(context).apply {
-            setPadding(dp(12), 0, dp(12), 0)
-        }
-        val scroll = ScrollView(context).apply {
-            setBackgroundResource(R.drawable.bg_sheet)
-            overScrollMode = View.OVER_SCROLL_NEVER
-            isVerticalScrollBarEnabled = false
-        }
-        val root = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(16))
-        }
-        scroll.addView(root, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
-        frame.addView(scroll, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
-
-        val header = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(10))
-        }
-        header.addView(
-            TextView(context).apply {
-                text = "Upcoming Schedule"
-                textSize = 17f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(col(R.color.fg_primary))
-            },
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        activeSheet?.dismiss()
+        lateinit var sheet: PanelSheet.SheetHandle
+        sheet = PanelSheet.create(
+            context = context,
+            onDismissed = {
+                activeSheet = null
+                onDismissed()
+            }
         )
-        header.addView(
-            ImageButton(context).apply {
-                setImageResource(R.drawable.ic_close)
-                setBackgroundResource(R.drawable.bg_pill)
-                scaleType = ImageView.ScaleType.CENTER_INSIDE
-                setPadding(dp(8), dp(8), dp(8), dp(8))
-                contentDescription = "Close schedule"
-                setOnClickListener { d.dismiss() }
-            },
-            LinearLayout.LayoutParams(dp(36), dp(34))
+        activeSheet = sheet
+
+        sheet.container.addView(
+            PanelSheet.header(
+                context = context,
+                title = "Upcoming Schedule",
+                onClose = { sheet.dismiss() }
+            )
         )
-        root.addView(header)
 
         if (events.isEmpty()) {
-            root.addView(
+            sheet.container.addView(
                 TextView(context).apply {
                     text = "No upcoming events today."
                     textSize = 13.5f
@@ -84,26 +56,53 @@ class AgendaDialog(
                 }
             )
         } else {
+            val now = System.currentTimeMillis()
             events.forEachIndexed { idx, ev ->
+                val isSoon = ev.startMs > 0L && (ev.startMs - now) <= 45 * 60_000L && (ev.endMs == 0L || ev.endMs >= now)
                 val row = LinearLayout(context).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                     setBackgroundResource(R.drawable.bg_tile)
-                    setPadding(dp(12), dp(10), dp(10), dp(10))
+                    setPadding(dp(10), dp(10), dp(10), dp(10))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        if (idx < events.lastIndex) bottomMargin = dp(8)
+                    }
                 }
+
+                // 3dp vertical timeline accent pill on the left edge
+                val accentPill = View(context).apply {
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(2).toFloat()
+                        setColor(col(if (isSoon) R.color.accent else R.color.fg_soft))
+                    }
+                    layoutParams = LinearLayout.LayoutParams(dp(3), dp(34)).apply {
+                        marginEnd = dp(10)
+                    }
+                }
+                row.addView(accentPill)
+
                 row.addView(
                     TextView(context).apply {
                         text = ev.timeLabel.ifBlank { "—" }
                         textSize = 13.5f
                         typeface = Typeface.MONOSPACE
-                        setTextColor(col(R.color.accent))
+                        setTextColor(col(if (isSoon) R.color.accent else R.color.fg_soft))
                         setSingleLine(true)
                     },
                     LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                         marginEnd = dp(10)
                     }
                 )
-                val infoCol = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+
+                val infoCol = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginEnd = dp(8)
+                    }
+                }
                 infoCol.addView(
                     TextView(context).apply {
                         text = ev.title
@@ -115,57 +114,66 @@ class AgendaDialog(
                     }
                 )
                 if (ev.location.isNotBlank()) {
-                    infoCol.addView(
+                    val locRow = LinearLayout(context).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(0, dp(2), 0, 0)
+                    }
+                    locRow.addView(
+                        ImageView(context).apply {
+                            setImageResource(R.drawable.ic_walk)
+                            ImageViewCompat.setImageTintList(this, ColorStateList.valueOf(col(R.color.fg_muted)))
+                        },
+                        LinearLayout.LayoutParams(dp(13), dp(13)).apply { marginEnd = dp(4) }
+                    )
+                    locRow.addView(
                         TextView(context).apply {
-                            text = "📍 ${ev.location}"
+                            text = ev.location
                             textSize = 12f
                             setTextColor(col(R.color.fg_muted))
                             setSingleLine(true)
                             ellipsize = TextUtils.TruncateAt.END
-                            setPadding(0, dp(2), 0, 0)
                         }
                     )
+                    infoCol.addView(locRow)
                 }
-                row.addView(infoCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+                row.addView(infoCol)
 
                 if (ev.location.isNotBlank()) {
-                    row.addView(
+                    val leaveBtn = LinearLayout(context).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setBackgroundResource(R.drawable.bg_pill_active)
+                        setPadding(dp(10), dp(6), dp(10), dp(6))
+                        setOnClickListener {
+                            performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                            sheet.dismiss()
+                            onPlanCommute(ev.location)
+                        }
+                    }
+                    leaveBtn.addView(
+                        ImageView(context).apply {
+                            setImageResource(R.drawable.ic_train)
+                            ImageViewCompat.setImageTintList(this, ColorStateList.valueOf(col(R.color.accent)))
+                        },
+                        LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginEnd = dp(5) }
+                    )
+                    leaveBtn.addView(
                         TextView(context).apply {
-                            text = "🚆 Leave?"
+                            text = "Leave?"
                             textSize = 12f
                             typeface = Typeface.DEFAULT_BOLD
                             setTextColor(col(R.color.accent))
-                            setBackgroundResource(R.drawable.bg_pill_active)
-                            gravity = Gravity.CENTER
                             setSingleLine(true)
-                            setPadding(dp(10), dp(6), dp(10), dp(6))
-                            setOnClickListener {
-                                d.dismiss()
-                                onPlanCommute(ev.location)
-                            }
                         }
                     )
+                    row.addView(leaveBtn)
                 }
 
-                root.addView(
-                    row,
-                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                        if (idx < events.lastIndex) bottomMargin = dp(6)
-                    }
-                )
+                sheet.container.addView(row)
             }
         }
 
-        d.setContentView(frame)
-        d.setCanceledOnTouchOutside(true)
-        d.window?.apply {
-            setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT)
-            setGravity(Gravity.TOP)
-        }
-        d.setOnDismissListener {
-            dialog = null
-            onDismissed()
-        }
-        d.show()
+        sheet.dialog.show()
     }
 }

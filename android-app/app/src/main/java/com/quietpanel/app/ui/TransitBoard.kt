@@ -13,7 +13,9 @@ import android.view.View
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.quietpanel.app.R
@@ -21,12 +23,11 @@ import com.quietpanel.app.data.PanelPrefs
 import org.json.JSONObject
 
 /**
- * Departures / arrivals board (data from /api/panel/transit).
- *  - Default view: your preferred stop (★) and pinned stops; without any, the nearest stops of each kind + main station.
- *  - Bottom strip: every stop within 1.5 km sorted by walk time. Tap = show that stop, long-press = pin / unpin.
- *  - Stop title: tap ★ = make preferred; long-press = set your own walk time.
- *  - Departure row: long-press = hide a line at that stop; countdown shows "leave X′ (Y′)".
- *  - Top: Departures ⇄ Arrivals.
+ * Swiss Bento departures / arrivals board (data from /api/panel/transit).
+ *  - Each stop is wrapped in a #0D1016 Bento card with vector icons and vertically aligned badges.
+ *  - Bottom strip: stops within 1.5 km sorted by walk time. Tap = view stop, long-press = pin / unpin.
+ *  - Stop star: tap to set/clear preferred stop; walk label / long-press: override walk minutes.
+ *  - Departure row: long-press to hide a line at that stop.
  */
 class TransitBoard(
     private val context: Context,
@@ -54,8 +55,15 @@ class TransitBoard(
 
     val isShowing: Boolean get() = root.visibility == View.VISIBLE
 
-    fun show() { root.visibility = View.VISIBLE; root.alpha = 0f; root.animate().alpha(1f).setDuration(300L).start() }
-    fun hide() { root.visibility = View.GONE }
+    fun show() {
+        root.visibility = View.VISIBLE
+        root.alpha = 0f
+        root.animate().alpha(1f).setDuration(260L).start()
+    }
+
+    fun hide() {
+        root.visibility = View.GONE
+    }
 
     private fun rebindLast() {
         bind(lastData, lastSelectedKey, lastArrivals, lastLoading)
@@ -69,23 +77,52 @@ class TransitBoard(
 
         root.removeAllViews()
         val landscape = root.width >= root.height || root.height == 0
-        val outer = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(14), dp(20), dp(8)) }
+        val outer = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(14), dp(20), dp(12))
+        }
         root.addView(outer, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
         // ---- header ----
-        val header = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val header = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
         header.addView(pill(if (arrivals) "Arrivals ⇄" else "Departures ⇄", true) { listener.onToggleArrivals() })
-        if (selectedKey.isNotBlank()) header.addView(pill("‹ My stops", false) { listener.onSelectStop("") },
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(8) })
+        if (selectedKey.isNotBlank()) {
+            header.addView(
+                pill("‹ My stops", false) { listener.onSelectStop("") },
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    marginStart = dp(8)
+                }
+            )
+        }
         header.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
-        val upd = when { loading -> "updating…"; data == null -> "offline"; else -> "live · ${data.optString("updated", "")}" }
+        val upd = when {
+            loading -> "updating…"
+            data == null -> "offline"
+            else -> "live · ${data.optString("updated", "")}"
+        }
         header.addView(text(upd, 12f, color(R.color.fg_muted), mono = true))
-        header.addView(pill("✕", false) { listener.onClose() }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(10) })
+        header.addView(
+            pill("✕", false) { listener.onClose() },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = dp(10)
+            }
+        )
         outer.addView(header)
 
         val stops = data?.optJSONArray("stops")
+        val scroll = ScrollView(context).apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+        }
         val body = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        outer.addView(body, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(8) })
+        scroll.addView(body, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+        outer.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).apply {
+            topMargin = dp(10)
+        })
+
         if (stops == null || stops.length() == 0) {
             val err = data?.optString("error", "") ?: ""
             val msg = when {
@@ -101,12 +138,14 @@ class TransitBoard(
             val cols = if (landscape && n > 1) 2 else 1
             val columns = (0 until cols).map { idx ->
                 LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }.also { c ->
-                    body.addView(c, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply { if (idx > 0) marginStart = dp(22) })
+                    body.addView(c, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        if (idx > 0) marginStart = dp(14)
+                    })
                 }
             }
             val rows = when {
                 n == 1 -> if (landscape) 8 else 12
-                cols == 2 -> if (n > 2) 3 else 7
+                cols == 2 -> if (n > 2) 4 else 7
                 else -> if (n > 2) 3 else 5
             }
             for (i in 0 until n) {
@@ -116,50 +155,118 @@ class TransitBoard(
                 val walkMin = s.optInt("walk_min", 0)
                 val hiddenLines = prefs.getHiddenLines(sKey)
                 val col = columns[if (cols == 2) (if (n <= 2) i else i % 2) else 0]
-                col.addView(
+
+                val stopCard = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setBackgroundResource(R.drawable.bg_tile)
+                    setPadding(dp(14), dp(14), dp(14), dp(14))
+                }
+                stopCard.addView(
                     stopHeader(s, hiddenLines),
                     LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                        topMargin = dp(if (col.childCount == 0) 0 else 10)
+                        bottomMargin = dp(8)
                     }
                 )
+
                 val deps = s.optJSONArray("departures")
                 if (deps == null || deps.length() == 0) {
-                    col.addView(text(if (arrivals) "no arrivals soon" else "no departures soon", 13f, color(R.color.fg_muted)))
-                    continue
+                    stopCard.addView(text(if (arrivals) "no arrivals soon" else "no departures soon", 13f, color(R.color.fg_muted)))
+                } else {
+                    val visible = mutableListOf<JSONObject>()
+                    for (k in 0 until deps.length()) {
+                        val d = deps.optJSONObject(k) ?: continue
+                        val lineName = d.optString("line").trim()
+                        if (lineName !in hiddenLines) visible.add(d)
+                    }
+                    if (visible.isEmpty()) {
+                        stopCard.addView(text("all upcoming lines hidden · tap filter badge to reset", 12.5f, color(R.color.fg_muted)))
+                    } else {
+                        for (k in 0 until minOf(rows, visible.size)) {
+                            stopCard.addView(depRow(visible[k], sKey, stopName, walkMin, arrivals, hiddenLines))
+                        }
+                    }
                 }
-                val visible = mutableListOf<JSONObject>()
-                for (k in 0 until deps.length()) {
-                    val d = deps.optJSONObject(k) ?: continue
-                    val lineName = d.optString("line").trim()
-                    if (lineName !in hiddenLines) visible.add(d)
-                }
-                if (visible.isEmpty()) {
-                    col.addView(text("all upcoming lines hidden · tap filter badge to reset", 12.5f, color(R.color.fg_muted)))
-                    continue
-                }
-                for (k in 0 until minOf(rows, visible.size)) {
-                    col.addView(depRow(visible[k], sKey, stopName, walkMin, arrivals, hiddenLines))
-                }
+
+                col.addView(
+                    stopCard,
+                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                        bottomMargin = dp(10)
+                    }
+                )
             }
         }
 
         // ---- nearby strip ----
         val near = data?.optJSONArray("nearby")
         if (near != null && near.length() > 0) {
-            val strip = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            val strip = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
             for (i in 0 until near.length()) {
                 val s = near.getJSONObject(i)
                 val key = s.optString("key")
-                val mark = when { s.optBoolean("preferred") -> "★ "; s.optBoolean("pinned") -> "• "; else -> "" }
-                val label = mark + shortName(s.optString("name")) + "  🚶" + s.optInt("walk_min") + "′ " + kindsLabel(s.optJSONArray("kinds"))
-                val chip = pill(label, key == selectedKey) { listener.onSelectStop(key) }
-                chip.setOnLongClickListener { listener.onTogglePin(key); true }
-                strip.addView(chip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) })
+                val active = key == selectedKey
+                val preferred = s.optBoolean("preferred")
+                val pinned = s.optBoolean("pinned")
+
+                val chip = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setBackgroundResource(if (active) R.drawable.bg_pill_active else R.drawable.bg_pill)
+                    setPadding(dp(10), dp(6), dp(10), dp(6))
+                    setOnClickListener {
+                        listener.onInteraction()
+                        listener.onSelectStop(key)
+                    }
+                    setOnLongClickListener {
+                        listener.onInteraction()
+                        listener.onTogglePin(key)
+                        true
+                    }
+                }
+
+                if (preferred) {
+                    chip.addView(ImageView(context).apply {
+                        setImageResource(R.drawable.ic_star)
+                        setColorFilter(color(R.color.accent))
+                        layoutParams = LinearLayout.LayoutParams(dp(13), dp(13)).apply { marginEnd = dp(5) }
+                    })
+                } else if (pinned) {
+                    chip.addView(text("• ", 12f, color(R.color.accent), bold = true))
+                }
+
+                chip.addView(text(shortName(s.optString("name")), 12.5f, if (active) color(R.color.accent) else color(R.color.fg_soft)).apply {
+                    setSingleLine(true)
+                })
+
+                chip.addView(ImageView(context).apply {
+                    setImageResource(R.drawable.ic_walk)
+                    setColorFilter(color(R.color.fg_muted))
+                    layoutParams = LinearLayout.LayoutParams(dp(12), dp(12)).apply {
+                        marginStart = dp(6)
+                        marginEnd = dp(3)
+                    }
+                })
+
+                val kinds = kindsLabel(s.optJSONArray("kinds"))
+                val meta = "${s.optInt("walk_min")}′" + if (kinds.isNotBlank()) " $kinds" else ""
+                chip.addView(text(meta, 11.5f, color(R.color.fg_muted), mono = true).apply {
+                    setSingleLine(true)
+                })
+
+                strip.addView(chip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    marginEnd = dp(6)
+                })
             }
-            val hs = HorizontalScrollView(context).apply { isHorizontalScrollBarEnabled = false; addView(strip) }
-            outer.addView(hs, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
-            outer.addView(text("Tap a stop to view · long-press to pin · ★ = preferred · long-press row to hide line · " +
-                (data?.optString("attribution", "Transitous") ?: ""), 9f, color(R.color.fg_muted)).apply { alpha = 0.6f; setPadding(0, dp(3), 0, 0) })
+            val hs = HorizontalScrollView(context).apply {
+                isHorizontalScrollBarEnabled = false
+                overScrollMode = View.OVER_SCROLL_NEVER
+                addView(strip)
+            }
+            outer.addView(hs, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(8)
+            })
         }
     }
 
@@ -176,18 +283,34 @@ class TransitBoard(
 
     private fun stopHeader(s: JSONObject, hiddenLines: Set<String>): View {
         val key = s.optString("key")
-        val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        val pref = s.optBoolean("preferred")
-        val star = text(if (pref) "★" else "☆", 18f, if (pref) color(R.color.accent) else color(R.color.fg_muted)).apply {
-            setPadding(0, 0, dp(6), 0)
-            setOnClickListener { listener.onSetPreferred(if (pref) "" else key) }
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        row.addView(star)
-        row.addView(text(s.optString("name"), 14f, color(R.color.fg_soft), bold = true).apply { ellipsize = TextUtils.TruncateAt.END; setSingleLine(true) },
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        val pref = s.optBoolean("preferred")
+        val star = ImageView(context).apply {
+            setImageResource(R.drawable.ic_star)
+            setColorFilter(color(if (pref) R.color.accent else R.color.fg_muted))
+            setPadding(0, dp(2), dp(6), dp(2))
+            contentDescription = if (pref) "Preferred stop" else "Set preferred stop"
+            setOnClickListener {
+                listener.onInteraction()
+                listener.onSetPreferred(if (pref) "" else key)
+            }
+        }
+        row.addView(star, LinearLayout.LayoutParams(dp(24), dp(22)))
+
+        row.addView(
+            text(s.optString("name"), 14.5f, color(R.color.fg_primary), bold = true).apply {
+                ellipsize = TextUtils.TruncateAt.END
+                setSingleLine(true)
+            },
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) }
+        )
+
         if (hiddenLines.isNotEmpty()) {
             val resetPill = text("${hiddenLines.size} hidden ✕", 11f, color(R.color.fg_soft)).apply {
-                setPadding(dp(8), dp(2), dp(8), dp(2))
+                setPadding(dp(8), dp(3), dp(8), dp(3))
                 setBackgroundResource(R.drawable.bg_pill)
                 setSingleLine(true)
                 setOnClickListener {
@@ -199,21 +322,42 @@ class TransitBoard(
             row.addView(
                 resetPill,
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    marginEnd = dp(6)
+                    marginEnd = dp(8)
                 }
             )
         }
+
         val how = s.optString("walk_how")
-        val walk = text("🚶 ${s.optInt("walk_min")} min" + (if (how == "yours") " ✎" else ""), 12f, color(R.color.fg_muted), mono = true)
-        row.addView(walk)
+        val walkWrap = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setOnClickListener { askWalk(key, s.optString("name"), s.optInt("walk_min")) }
+        }
+        walkWrap.addView(ImageView(context).apply {
+            setImageResource(R.drawable.ic_walk)
+            setColorFilter(color(if (how == "yours") R.color.accent else R.color.fg_muted))
+            layoutParams = LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginEnd = dp(4) }
+        })
+        walkWrap.addView(
+            text(
+                "${s.optInt("walk_min")} min",
+                12f,
+                color(if (how == "yours") R.color.accent else R.color.fg_muted),
+                mono = true
+            )
+        )
+        row.addView(walkWrap)
         row.setOnLongClickListener { askWalk(key, s.optString("name"), s.optInt("walk_min")); true }
-        walk.setOnClickListener { askWalk(key, s.optString("name"), s.optInt("walk_min")) }
         return row
     }
 
     private fun askWalk(key: String, name: String, current: Int) {
         listener.onInteraction()
-        val input = EditText(context).apply { inputType = InputType.TYPE_CLASS_NUMBER; setText(current.toString()); setSelection(text.length) }
+        val input = EditText(context).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText(current.toString())
+            setSelection(text.length)
+        }
         AlertDialog.Builder(context)
             .setTitle("Walk time to $name")
             .setMessage("Minutes from your door to the platform. Your value replaces the calculated one.")
@@ -232,24 +376,51 @@ class TransitBoard(
         arrivals: Boolean,
         hiddenLines: Set<String>
     ): View {
-        val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(3), 0, dp(3)) }
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(36)
+            setPadding(0, dp(4), 0, dp(4))
+        }
         val reachable = d.optBoolean("reachable", true)
         val cancelled = d.optBoolean("cancelled", false)
         val delay = d.optInt("delay", 0)
         val lineRaw = d.optString("line").trim()
-        row.addView(text(d.optString("time"), 15f, color(R.color.accent), mono = true), LinearLayout.LayoutParams(dp(52), LinearLayout.LayoutParams.WRAP_CONTENT))
-        val pill = text(lineRaw.take(8), 12f, Color.WHITE, bold = true).apply {
-            setPadding(dp(6), dp(1), dp(6), dp(1))
-            background = GradientDrawable().apply { cornerRadius = dp(5).toFloat(); setColor(modeColor(d.optString("mode"))) }
+
+        val timeTv = text(d.optString("time"), 14.5f, color(R.color.accent), mono = true).apply {
+            fontFeatureSettings = "tnum"
         }
-        row.addView(pill, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) })
+        row.addView(timeTv, LinearLayout.LayoutParams(dp(52), LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        val pill = text(lineRaw.take(8), 12f, Color.WHITE, bold = true).apply {
+            gravity = Gravity.CENTER
+            maxLines = 1
+            setPadding(dp(4), dp(2), dp(4), dp(2))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(5).toFloat()
+                setColor(modeColor(d.optString("mode")))
+            }
+        }
+        row.addView(pill, LinearLayout.LayoutParams(dp(50), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = dp(10)
+        })
+
         val dest = text((if (arrivals) "from " else "") + d.optString("to"), 14f, color(R.color.fg_primary)).apply {
-            ellipsize = TextUtils.TruncateAt.END; setSingleLine(true)
+            ellipsize = TextUtils.TruncateAt.END
+            setSingleLine(true)
             if (cancelled) paintFlags = paintFlags or Paint.STRIKE_THRU_TEXT_FLAG
         }
         row.addView(dest, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
         val track = d.optString("track")
-        if (track.isNotBlank()) row.addView(text("Gl.$track", 11f, color(R.color.fg_muted), mono = true), LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6) })
+        if (track.isNotBlank()) {
+            row.addView(
+                text("Gl. $track", 11f, color(R.color.fg_muted), mono = true),
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    marginStart = dp(6)
+                }
+            )
+        }
 
         val inMin = d.optInt("in_min", 0)
         val leaveMin = inMin - walkMin
@@ -259,12 +430,12 @@ class TransitBoard(
 
         if (cancelled) {
             rowAlpha = 0.35f
-            rightTv = text("cancelled", 13f, color(R.color.danger_text), mono = true)
+            rightTv = text("cancelled", 12.5f, color(R.color.danger_text), mono = true)
         } else if (arrivals) {
             if (!reachable) rowAlpha = 0.35f
             val arrTxt = when {
-                delay >= 2 -> "+$delay  ${if (inMin == 0) "now" else "$inMin′"}"
-                else -> if (inMin == 0) "now" else "$inMin′"
+                delay >= 2 -> "+$delay  ${if (inMin == 0) "now" else "${inMin}′"}"
+                else -> if (inMin == 0) "now" else "${inMin}′"
             }
             val arrColor = if (delay >= 5) color(R.color.danger_text) else if (delay >= 2) color(R.color.accent) else color(R.color.fg_soft)
             rightTv = text(arrTxt, 13f, arrColor, mono = true)
@@ -275,22 +446,25 @@ class TransitBoard(
                     val txt = "$dl${if (inMin == 0) "now" else "${inMin}′"}"
                     rightTv = text(txt, 13f, color(R.color.fg_muted), mono = true)
                 }
-                leaveMin == 0 -> {
-                    rightTv = text("${dl}GO · ${inMin}′", 13f, color(R.color.accent), bold = true)
-                }
-                leaveMin <= 3 -> {
-                    rightTv = text("${dl}leave ${leaveMin}′ (${inMin}′)", 13f, color(R.color.accent), bold = true)
+                leaveMin in 0..3 -> {
+                    val label = if (leaveMin == 0) "${dl}GO · ${inMin}′" else "${dl}GO · ${leaveMin}′ (${inMin}′)"
+                    rightTv = text(label, 12.5f, color(R.color.accent), bold = true).apply {
+                        setBackgroundResource(R.drawable.bg_pill_active)
+                        setPadding(dp(8), dp(3), dp(8), dp(3))
+                    }
                 }
                 else -> {
                     val c = if (delay >= 5) color(R.color.danger_text) else if (delay >= 2) color(R.color.accent) else color(R.color.fg_soft)
-                    rightTv = text("${dl}leave ${leaveMin}′ (${inMin}′)", 13f, c, mono = true)
+                    rightTv = text("${dl}in ${leaveMin}′ (${inMin}′)", 13f, c, mono = true)
                 }
             }
         }
 
         row.addView(
             rightTv,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6) }
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = dp(8)
+            }
         )
         row.alpha = rowAlpha
 
@@ -319,12 +493,13 @@ class TransitBoard(
         return row
     }
 
-    private fun pill(t: String, active: Boolean, onClick: () -> Unit): TextView = text(t, 13f, if (active) color(R.color.accent) else color(R.color.fg_soft)).apply {
-        setPadding(dp(10), dp(5), dp(10), dp(5))
-        setBackgroundResource(if (active) R.drawable.bg_pill_active else R.drawable.bg_pill)
-        setSingleLine(true)
-        setOnClickListener { listener.onInteraction(); onClick() }
-    }
+    private fun pill(t: String, active: Boolean, onClick: () -> Unit): TextView =
+        text(t, 13f, if (active) color(R.color.accent) else color(R.color.fg_soft)).apply {
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            setBackgroundResource(if (active) R.drawable.bg_pill_active else R.drawable.bg_pill)
+            setSingleLine(true)
+            setOnClickListener { listener.onInteraction(); onClick() }
+        }
 
     private fun modeColor(mode: String): Int = when (mode) {
         "train" -> Color.parseColor("#3F6FB5")
@@ -334,8 +509,15 @@ class TransitBoard(
         else -> Color.parseColor("#555B66")
     }
 
-    private fun text(t: String, size: Float, c: Int, bold: Boolean = false, mono: Boolean = false): TextView = TextView(context).apply {
-        text = t; textSize = size; setTextColor(c)
-        typeface = when { mono -> Typeface.MONOSPACE; bold -> Typeface.DEFAULT_BOLD; else -> Typeface.DEFAULT }
-    }
+    private fun text(t: String, size: Float, c: Int, bold: Boolean = false, mono: Boolean = false): TextView =
+        TextView(context).apply {
+            text = t
+            textSize = size
+            setTextColor(c)
+            typeface = when {
+                mono -> Typeface.MONOSPACE
+                bold -> Typeface.DEFAULT_BOLD
+                else -> Typeface.DEFAULT
+            }
+        }
 }

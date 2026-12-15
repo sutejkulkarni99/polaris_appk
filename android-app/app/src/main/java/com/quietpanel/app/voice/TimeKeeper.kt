@@ -201,10 +201,10 @@ class TimeKeeper(private val context: Context, private val prefs: PanelPrefs) {
             val s = if (left >= 3600) String.format(Locale.US, "%d:%02d:%02d", left / 3600, (left % 3600) / 60, left % 60)
                 else String.format(Locale.US, "%d:%02d", left / 60, left % 60)
             val name = if (t.label.isNotBlank()) " ${t.label}" else ""
-            return (if (t.paused) "⏸ " else "⏱ ") + s + name + if (tm.size > 1) "  +${tm.size - 1}" else ""
+            return (if (t.paused) "PAUSED · " else "") + s + name + if (tm.size > 1) "  +${tm.size - 1}" else ""
         }
         val a = items.filter { it.kind == Kind.ALARM && it.endAt - now < 14 * 3600_000L }.minByOrNull { it.endAt }
-        return a?.let { "⏰ ${hm(it.endAt)}" }
+        return a?.let { "ALARM ${hm(it.endAt)}" }
     }
 
     fun hasRunning(): Boolean = items.isNotEmpty()

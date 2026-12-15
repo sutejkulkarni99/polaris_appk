@@ -42,6 +42,22 @@ class PanelPrefs(context: Context) {
         get() = prefs.getInt("orientation_mode", 0).coerceIn(0, 3)
         set(v) = prefs.edit().putInt("orientation_mode", v.coerceIn(0, 3)).apply()
 
+    var orientationLock: String
+        get() = when (orientationMode) {
+            1 -> "landscape"
+            2 -> "portrait"
+            3 -> "reverse_landscape"
+            else -> "auto"
+        }
+        set(v) {
+            orientationMode = when (v.trim().lowercase()) {
+                "landscape" -> 1
+                "portrait" -> 2
+                "reverse_landscape" -> 3
+                else -> 0
+            }
+        }
+
     var fallbackOpenMeteo: Boolean
         get() = prefs.getBoolean("fallback_open_meteo", true)
         set(v) = prefs.edit().putBoolean("fallback_open_meteo", v).apply()
@@ -237,4 +253,21 @@ class PanelPrefs(context: Context) {
     var language: String
         get() = prefs.getString("voice_lang", "en") ?: "en"
         set(v) = prefs.edit().putString("voice_lang", if (v.trim().lowercase().startsWith("de")) "de" else "en").apply()
+
+    // ---- v2.7: SplitStage focus & reverse-geocode cache ----
+    var pureClockMode: Boolean
+        get() = prefs.getBoolean("pure_clock_mode", false)
+        set(v) = prefs.edit().putBoolean("pure_clock_mode", v).apply()
+
+    var cachedGeoCity: String
+        get() = prefs.getString("cached_geo_city", "") ?: ""
+        set(v) = prefs.edit().putString("cached_geo_city", v).apply()
+
+    var cachedGeoLat: String
+        get() = prefs.getString("cached_geo_lat", "") ?: ""
+        set(v) = prefs.edit().putString("cached_geo_lat", v).apply()
+
+    var cachedGeoLon: String
+        get() = prefs.getString("cached_geo_lon", "") ?: ""
+        set(v) = prefs.edit().putString("cached_geo_lon", v).apply()
 }

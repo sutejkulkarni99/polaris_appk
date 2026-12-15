@@ -6,139 +6,228 @@
     android:background="@color/bg_day">
 
     <!-- Container shifted ±3dp every 15m for OLED burn-in protection -->
-    <FrameLayout
+    <LinearLayout
         android:id="@+id/driftContainer"
         android:layout_width="match_parent"
-        android:layout_height="match_parent">
+        android:layout_height="match_parent"
+        android:orientation="vertical">
 
-        <include
-            android:id="@+id/clockInclude"
-            layout="@layout/view_clock" />
+        <!-- Top Unified Status Rail -->
+        <FrameLayout
+            android:id="@+id/topStatusRail"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:minHeight="32dp"
+            android:paddingStart="22dp"
+            android:paddingTop="12dp"
+            android:paddingEnd="22dp">
 
-        <include
-            android:id="@+id/weatherInclude"
-            layout="@layout/view_weather" />
-    </FrameLayout>
+            <TextView
+                android:id="@+id/topLeftBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_vertical|start"
+                android:background="@drawable/bg_badge_subtle"
+                android:fontFamily="monospace"
+                android:paddingStart="11dp"
+                android:paddingTop="5dp"
+                android:paddingEnd="11dp"
+                android:paddingBottom="5dp"
+                android:textColor="@color/fg_muted"
+                android:textSize="11sp"
+                android:visibility="gone" />
 
-    <!-- Subtle 1.5dp bottom cycle progress thread -->
-    <FrameLayout
-        android:id="@+id/cycleThread"
-        android:layout_width="match_parent"
-        android:layout_height="2dp"
-        android:layout_gravity="bottom"
-        android:background="#0BFFFFFF">
+            <TextView
+                android:id="@+id/timerBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center"
+                android:background="@drawable/bg_pill_active"
+                android:drawableStart="@drawable/ic_timer"
+                android:drawablePadding="7dp"
+                android:fontFamily="sans-serif-medium"
+                android:fontFeatureSettings="tnum"
+                android:gravity="center_vertical"
+                android:paddingStart="12dp"
+                android:paddingTop="5dp"
+                android:paddingEnd="14dp"
+                android:paddingBottom="5dp"
+                android:textColor="@color/accent"
+                android:textSize="13sp"
+                android:visibility="gone" />
 
-        <View
-            android:id="@+id/cycleFill"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:background="#40FFFFFF" />
-    </FrameLayout>
+            <TextView
+                android:id="@+id/topRightAlert"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_vertical|end"
+                android:background="@drawable/bg_badge_err"
+                android:fontFamily="monospace"
+                android:paddingStart="11dp"
+                android:paddingTop="5dp"
+                android:paddingEnd="11dp"
+                android:paddingBottom="5dp"
+                android:textColor="@color/danger_text"
+                android:textSize="11sp"
+                android:visibility="gone" />
+        </FrameLayout>
 
-    <!-- Subtle top handle pull/tap target -->
+        <!-- Main SplitStage: Permanent Braun Clock + Swipeable Context Deck -->
+        <LinearLayout
+            android:id="@+id/stageSplit"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:orientation="horizontal">
+
+            <include
+                android:id="@+id/clockInclude"
+                layout="@layout/view_clock" />
+
+            <LinearLayout
+                android:id="@+id/contextDeckWrap"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="0.55"
+                android:gravity="center"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <com.quietpanel.app.ui.SwipeDeckLayout
+                    android:id="@+id/contextDeckCard"
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_tile"
+                    android:padding="16dp">
+
+                    <include
+                        android:id="@+id/weatherInclude"
+                        layout="@layout/view_weather" />
+
+                    <LinearLayout
+                        android:id="@+id/deckTransitContainer"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:orientation="vertical"
+                        android:visibility="gone" />
+
+                    <LinearLayout
+                        android:id="@+id/deckQuickContainer"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:orientation="vertical"
+                        android:visibility="gone" />
+                </com.quietpanel.app.ui.SwipeDeckLayout>
+
+                <LinearLayout
+                    android:id="@+id/deckDotsRow"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:gravity="center"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/dotWeather"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="6dp"
+                        android:background="@drawable/bg_pill_active"
+                        android:fontFamily="sans-serif-medium"
+                        android:paddingStart="10dp"
+                        android:paddingTop="3dp"
+                        android:paddingEnd="10dp"
+                        android:paddingBottom="3dp"
+                        android:text="Weather"
+                        android:textColor="@color/accent"
+                        android:textSize="11sp" />
+
+                    <TextView
+                        android:id="@+id/dotCommute"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="6dp"
+                        android:fontFamily="sans-serif-medium"
+                        android:paddingStart="10dp"
+                        android:paddingTop="3dp"
+                        android:paddingEnd="10dp"
+                        android:paddingBottom="3dp"
+                        android:text="Commute"
+                        android:textColor="@color/fg_muted"
+                        android:textSize="11sp" />
+
+                    <TextView
+                        android:id="@+id/dotQuick"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="sans-serif-medium"
+                        android:paddingStart="10dp"
+                        android:paddingTop="3dp"
+                        android:paddingEnd="10dp"
+                        android:paddingBottom="3dp"
+                        android:text="Quick"
+                        android:textColor="@color/fg_muted"
+                        android:textSize="11sp" />
+                </LinearLayout>
+            </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- Invisible top pull/tap target for Controls -->
     <FrameLayout
         android:id="@+id/handleTouchArea"
-        android:layout_width="140dp"
-        android:layout_height="36dp"
+        android:layout_width="160dp"
+        android:layout_height="28dp"
         android:layout_gravity="top|center_horizontal"
-        android:paddingTop="7dp">
+        android:background="@android:color/transparent" />
 
-        <View
-            android:id="@+id/handleBar"
-            android:layout_width="48dp"
-            android:layout_height="4dp"
-            android:layout_gravity="top|center_horizontal"
-            android:background="@drawable/bg_handle" />
-    </FrameLayout>
-
-    <!-- Top-left non-overlapping status / offline / overheat badge -->
-    <TextView
-        android:id="@+id/topLeftBadge"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_gravity="top|start"
-        android:layout_marginStart="14dp"
-        android:layout_marginTop="10dp"
-        android:background="@drawable/bg_badge_subtle"
-        android:fontFamily="monospace"
-        android:paddingStart="11dp"
-        android:paddingTop="5dp"
-        android:paddingEnd="11dp"
-        android:paddingBottom="5dp"
-        android:textColor="@color/fg_muted"
-        android:textSize="11sp"
-        android:visibility="gone" />
-
-    <!-- Top-right service-down / thermal alert pill -->
-    <TextView
-        android:id="@+id/topRightAlert"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_gravity="top|end"
-        android:layout_marginTop="10dp"
-        android:layout_marginEnd="14dp"
-        android:background="@drawable/bg_badge_err"
-        android:fontFamily="monospace"
-        android:paddingStart="11dp"
-        android:paddingTop="5dp"
-        android:paddingEnd="11dp"
-        android:paddingBottom="5dp"
-        android:textColor="@color/danger_text"
-        android:textSize="11sp"
-        android:visibility="gone" />
-
-    <!-- v2.1: running timer countdown -->
-    <TextView
-        android:id="@+id/timerBadge"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_gravity="top|center_horizontal"
-        android:layout_marginTop="40dp"
-        android:background="@drawable/bg_badge_subtle"
-        android:fontFamily="monospace"
-        android:paddingStart="12dp"
-        android:paddingTop="5dp"
-        android:paddingEnd="12dp"
-        android:paddingBottom="5dp"
-        android:textColor="@color/accent"
-        android:textSize="13sp"
-        android:visibility="gone" />
-
-    <!-- v2: dim mic button (tap to talk) -->
-    <ImageView
-        android:id="@+id/micButton"
-        android:layout_width="44dp"
-        android:layout_height="44dp"
-        android:layout_gravity="bottom|end"
-        android:layout_marginEnd="14dp"
-        android:layout_marginBottom="14dp"
-        android:alpha="0.32"
-        android:background="@drawable/bg_pill"
-        android:contentDescription="Talk to Polaris"
-        android:padding="11dp"
-        android:src="@drawable/ic_mic"
-        android:visibility="gone" />
-
-    <!-- v2.3: departures shortcut (bottom left) -->
-    <TextView
-        android:id="@+id/transitChip"
+    <!-- Ghost bottom-start corner triggers: Departures & Controls -->
+    <LinearLayout
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom|start"
-        android:layout_marginStart="14dp"
-        android:layout_marginBottom="14dp"
-        android:alpha="0.45"
-        android:background="@drawable/bg_pill"
-        android:contentDescription="Departures"
-        android:paddingStart="12dp"
-        android:paddingTop="9dp"
-        android:paddingEnd="12dp"
-        android:paddingBottom="9dp"
-        android:text="🚆"
-        android:textSize="16sp"
+        android:layout_marginStart="10dp"
+        android:layout_marginBottom="10dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <ImageView
+            android:id="@+id/transitChip"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:alpha="0.24"
+            android:contentDescription="Departures"
+            android:padding="10dp"
+            android:src="@drawable/ic_train"
+            android:visibility="gone" />
+
+        <ImageView
+            android:id="@+id/controlsChip"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:layout_marginStart="4dp"
+            android:alpha="0.20"
+            android:contentDescription="Controls"
+            android:padding="10dp"
+            android:src="@drawable/ic_settings" />
+    </LinearLayout>
+
+    <!-- Ghost bottom-end voice trigger -->
+    <ImageView
+        android:id="@+id/micButton"
+        android:layout_width="42dp"
+        android:layout_height="42dp"
+        android:layout_gravity="bottom|end"
+        android:layout_marginEnd="10dp"
+        android:layout_marginBottom="10dp"
+        android:alpha="0.26"
+        android:contentDescription="Talk to Polaris"
+        android:padding="10dp"
+        android:src="@drawable/ic_mic"
         android:visibility="gone" />
 
-    <!-- v2.2: live departures board (3rd screen in the morning window, or on request) -->
+    <!-- Full-screen departures board -->
     <FrameLayout
         android:id="@+id/transitBoard"
         android:layout_width="match_parent"
@@ -183,7 +272,7 @@
             android:textSize="13sp" />
     </FrameLayout>
 
-    <!-- v2: voice / announcement card (above everything) -->
+    <!-- Voice / announcement / ringing card -->
     <LinearLayout
         android:id="@+id/voiceCard"
         android:layout_width="wrap_content"
@@ -197,9 +286,9 @@
         android:minWidth="260dp"
         android:orientation="vertical"
         android:paddingStart="18dp"
-        android:paddingTop="12dp"
+        android:paddingTop="14dp"
         android:paddingEnd="18dp"
-        android:paddingBottom="14dp"
+        android:paddingBottom="16dp"
         android:visibility="gone">
 
         <LinearLayout
@@ -241,6 +330,46 @@
             android:lineSpacingExtra="2dp"
             android:textColor="@color/fg_primary"
             android:textSize="17sp" />
+
+        <LinearLayout
+            android:id="@+id/voiceRingActions"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/btnRingStop"
+                android:layout_width="0dp"
+                android:layout_height="46dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_pill_active"
+                android:gravity="center"
+                android:text="Stop"
+                android:textColor="@color/accent"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btnRingSnooze"
+                android:layout_width="0dp"
+                android:layout_height="46dp"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_pill"
+                android:gravity="center"
+                android:text="Snooze 9m"
+                android:textColor="@color/fg_soft"
+                android:textSize="14sp" />
+        </LinearLayout>
     </LinearLayout>
+
+    <!-- Perimeter Voice Halo overlay -->
+    <com.quietpanel.app.ui.VoiceHaloView
+        android:id="@+id/voiceHalo"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
 
 </FrameLayout>
