@@ -32,7 +32,9 @@ class VoiceController(
     private val repository: PanelRepository,
     private val onActivity: () -> Unit,
     private val onNeedPermission: () -> Unit,
-    private val onShowTransit: (arrivals: Boolean, stop: String) -> Unit
+    private val onShowTransit: (arrivals: Boolean, stop: String) -> Unit,
+    private val isPolarisOnline: () -> Boolean = { true },
+    private val onRingingChanged: (Boolean) -> Unit = {}
 ) {
     enum class State { IDLE, LISTENING, THINKING, SPEAKING, RINGING }
 
@@ -51,6 +53,8 @@ class VoiceController(
     private val useLocalTts: Boolean get() = prefs.profile == "local" && local.ttsReady
     private val hideCard = Runnable { if (state != State.RINGING) binding.voiceCard.visibility = View.GONE }
     private var resumed = false
+    private var nightMode = false
+    private var blackoutMode = false
 
     var state: State = State.IDLE
         private set
@@ -93,10 +97,21 @@ class VoiceController(
         syncWake()
     }
 
+    fun setNightMode(night: Boolean, blackout: Boolean) {
+        nightMode = night
+        blackoutMode = blackout
+        updateMicButton()
+    }
+
     fun updateMicButton() {
         val show = prefs.voiceEnabled && prefs.serverUrl.isNotBlank()
         binding.micButton.visibility = if (show) View.VISIBLE else View.GONE
-        binding.micButton.alpha = if (vosk.isRunning) 0.55f else 0.32f
+        val base = if (vosk.isRunning) 0.55f else 0.32f
+        binding.micButton.alpha = when {
+            blackoutMode -> 0f
+            nightMode -> 0.15f
+            else -> base
+        }
     }
 
     /** Keep the keyword spotter running whenever the mic is not used by the recorder. */
@@ -226,6 +241,21 @@ class VoiceController(
             syncWake()
             return
         }
+        if (!isPolarisOnline()) {
+            val off = OfflineRules.handle(text)
+            if (off != null) {
+                val localReply = runActions(off.second) ?: off.first
+                showCard("Polaris offline · on panel", "“$text”", localReply)
+                state = State.IDLE
+                if (useLocalTts) {
+                    speakLocal(localReply, 6000)
+                } else {
+                    scheduleHide(6000)
+                    syncWake()
+                }
+                return
+            }
+        }
         lastHeardLocal = text
         state = State.THINKING
         showCard("Thinking…", "“$text”", "")
@@ -262,6 +292,34 @@ class VoiceController(
         state = State.THINKING
         showCard("Good morning", "", "…")
         repository.sendTextAsync("good morning", speak = !useLocalTts) { res -> main.post { onResult(res, showHeard = false) } }
+    }
+
+    fun dismissRingingIfActive(): Boolean {
+        if (state == State.RINGING) {
+            stopRinging()
+            return true
+        }
+        return false
+    }
+
+    fun askTextQuestion(query: String) {
+        val q = query.trim()
+        if (q.isBlank() || prefs.serverUrl.isBlank()) return
+        when (state) {
+            State.RINGING -> stopRinging(silent = true)
+            State.LISTENING -> {
+                recorder.cancel()
+                local.cancelListen()
+            }
+            State.SPEAKING -> stopVoiceOut()
+            else -> {}
+        }
+        onActivity()
+        lastHeardLocal = q
+        state = State.THINKING
+        showCard("Thinking…", "“$q”", "")
+        syncWake()
+        repository.sendTextAsync(q, speak = !useLocalTts) { res -> main.post { onResult(res) } }
     }
 
     private fun onResult(res: VoiceResult, showHeard: Boolean = true) {
@@ -335,6 +393,13 @@ class VoiceController(
     /** Speak a reply made on the panel: on-device voice if available, else Polaris TTS. */
     private fun sayLocal(text: String, hold: Long, then: () -> Unit = {}) {
         if (useLocalTts) { speakLocal(text, hold, then); return }
+        if (!isPolarisOnline()) {
+            state = State.IDLE
+            scheduleHide(hold)
+            then()
+            if (state == State.IDLE) syncWake()
+            return
+        }
         state = State.SPEAKING
         repository.sayAsync(text) { url -> main.post { if (state == State.SPEAKING) { state = State.IDLE; speak(url, hold, then) } } }
     }
@@ -436,6 +501,7 @@ class VoiceController(
         val wasRinging = state == State.RINGING
         ringing.addAll(items)
         state = State.RINGING
+        onRingingChanged(true)
         val first = ringing.first()
         val title = when (first.kind) {
             TimeKeeper.Kind.TIMER -> "⏱ " + if (first.label.isBlank()) "Timer done" else "${first.label.replaceFirstChar { it.uppercase() }} timer done"
@@ -461,6 +527,7 @@ class VoiceController(
         tone = null
         ringing.clear(); ringAudio = null
         if (state == State.RINGING) state = State.IDLE
+        onRingingChanged(false)
         if (!silent) { showCard("Stopped", "", "", hideAfterMs = 1200); syncWake() }
         tick()
     }
@@ -494,5 +561,12 @@ class VoiceController(
     private fun hideNow() {
         main.removeCallbacks(hideCard)
         binding.voiceCard.visibility = View.GONE
+    }
+
+    fun shutdown() {
+        vosk.stop()
+        recorder.cancel()
+        player.stop()
+        local.shutdown()
     }
 }

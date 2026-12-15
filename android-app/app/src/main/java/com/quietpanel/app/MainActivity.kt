@@ -2,10 +2,13 @@ package com.quietpanel.app
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.net.Uri
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.quietpanel.app.voice.LocationHelper
 import com.quietpanel.app.voice.ProximityWave
 import com.quietpanel.app.voice.VoiceController
@@ -13,6 +16,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.view.View
 import android.view.WindowManager
 import android.webkit.WebSettings
@@ -28,11 +32,14 @@ import com.quietpanel.app.data.PanelSummary
 import com.quietpanel.app.databinding.ActivityMainBinding
 import com.quietpanel.app.sensor.AmbientBrightnessController
 import com.quietpanel.app.sensor.BatterySafetyMonitor
+import com.quietpanel.app.ui.AgendaDialog
 import com.quietpanel.app.ui.ClockWeatherController
 import com.quietpanel.app.ui.ControlsDialog
+import com.quietpanel.app.ui.HealthDialog
 import com.quietpanel.app.ui.SceneGestures
 import com.quietpanel.app.ui.SettingsDialog
 import com.quietpanel.app.ui.SmartHomeDialog
+import com.quietpanel.app.ui.TimerDialog
 import com.quietpanel.app.ui.TransitBoard
 import com.quietpanel.app.ui.SetupDialog
 import org.json.JSONObject
@@ -55,6 +62,7 @@ class MainActivity : AppCompatActivity() {
     private var slideshowActive: Boolean = false
     private var lastTelemetryMs: Long = 0L
     private var isDialogOpen: Boolean = false
+    private var isVoiceRinging: Boolean = false
 
     // v2
     private lateinit var voice: VoiceController
@@ -115,7 +123,8 @@ class MainActivity : AppCompatActivity() {
         uiController = ClockWeatherController(this, binding, prefs)
 
         brightnessController = AmbientBrightnessController(this, window) { light ->
-            uiController.applyNightVisuals(light.isNight, light.visualDimAlpha)
+            uiController.applyNightVisuals(light.isNight, light.visualDimAlpha, light.isBlackout)
+            if (::voice.isInitialized) voice.setNightMode(light.isNight, light.isBlackout)
         }
 
         batteryMonitor = BatterySafetyMonitor(this) { bat ->
@@ -127,6 +136,11 @@ class MainActivity : AppCompatActivity() {
         controlsDialog = ControlsDialog(
             context = this,
             prefs = prefs,
+            appVersion = repository.appVersion,
+            isUpdateAvailable = { repository.isUpdateAvailable(it) },
+            onInstallUpdate = { downloadAndInstallUpdate() },
+            onOpenTimers = { openTimers() },
+            onOpenHealth = { openHealth() },
             onSwitchScene = {
                 val next = if (uiController.currentScene == ClockWeatherController.Scene.CLOCK) {
                     ClockWeatherController.Scene.WEATHER
@@ -143,24 +157,38 @@ class MainActivity : AppCompatActivity() {
             },
             onOpenSmartHome = {
                 isDialogOpen = true
+                syncWakeOverride()
                 SmartHomeDialog(
                     context = this,
                     repository = repository,
                     onBackToControls = {
                         isDialogOpen = false
+                        syncWakeOverride()
                         openControls()
                     },
                     onRefreshNeeded = {
                         isDialogOpen = false
+                        syncWakeOverride()
                         refreshSummary()
                     }
                 ).show(currentSummary?.smartDevices.orEmpty(), currentSummary?.actions.orEmpty())
             },
             onOpenSettings = {
                 isDialogOpen = true
-                SettingsDialog(this, prefs, repository, wakeStatus = voice.wakeStatus, voiceStatus = voice.localStatus,
-                    onRunSetup = { openSetup() }) {
+                syncWakeOverride()
+                SettingsDialog(
+                    this,
+                    prefs,
+                    repository,
+                    wakeStatus = voice.wakeStatus,
+                    voiceStatus = voice.localStatus,
+                    onRunSetup = { openSetup() },
+                    latestVersion = currentSummary?.latestVersion.orEmpty(),
+                    onInstallUpdate = { downloadAndInstallUpdate() }
+                ) {
                     isDialogOpen = false
+                    syncWakeOverride()
+                    brightnessController.setNightBlackoutEnabled(prefs.nightBlackout)
                     voice.onSettingsChanged()
                     ensurePermissions(force = true)
                     location.refresh()
@@ -170,6 +198,7 @@ class MainActivity : AppCompatActivity() {
             onRefreshNow = { refreshSummary() },
             onPreferencesChanged = {
                 brightnessController.setAutoDimEnabled(prefs.sensorDimEnabled)
+                brightnessController.setNightBlackoutEnabled(prefs.nightBlackout)
                 uiController.forceRelayout()
                 uiController.tickClock(Date())
                 uiController.updateCycleThread()
@@ -179,12 +208,16 @@ class MainActivity : AppCompatActivity() {
         val gestures = SceneGestures(
             context = this,
             onToggleScene = {
-                val next = if (uiController.currentScene == ClockWeatherController.Scene.CLOCK) {
-                    ClockWeatherController.Scene.WEATHER
+                if (brightnessController.isBlackoutActive()) {
+                    brightnessController.triggerTemporaryWake(15_000L)
                 } else {
-                    ClockWeatherController.Scene.CLOCK
+                    val next = if (uiController.currentScene == ClockWeatherController.Scene.CLOCK) {
+                        ClockWeatherController.Scene.WEATHER
+                    } else {
+                        ClockWeatherController.Scene.CLOCK
+                    }
+                    uiController.switchTo(next)
                 }
-                uiController.switchTo(next)
             },
             onOpenControls = { openControls() },
             onUserActivity = { lastTouchMs = System.currentTimeMillis() }
@@ -212,10 +245,20 @@ class MainActivity : AppCompatActivity() {
                 if (slideshowActive) hideSlideshow()
             },
             onNeedPermission = { ensurePermissions(force = true) },
-            onShowTransit = { arr, stop -> transitArrivals = arr; transitStop = stop; showTransitManual(refetch = true) }
+            onShowTransit = { arr, stop -> transitArrivals = arr; transitStop = stop; showTransitManual(refetch = true) },
+            isPolarisOnline = { currentSummary?.source == DataSource.POLARIS },
+            onRingingChanged = { ringing ->
+                isVoiceRinging = ringing
+                syncWakeOverride()
+            }
         )
+        brightnessController.setNightBlackoutEnabled(prefs.nightBlackout)
         proximity = ProximityWave(this) {
             lastTouchMs = System.currentTimeMillis()
+            if (brightnessController.isBlackoutActive()) {
+                brightnessController.triggerTemporaryWake(15_000L)
+                return@ProximityWave
+            }
             if (slideshowActive) hideSlideshow()
             if (!voice.onWave() && prefs.voiceEnabled) {
                 if (briefingDue()) { prefs.lastBriefingDay = todayKey(); voice.briefing() }
@@ -224,11 +267,13 @@ class MainActivity : AppCompatActivity() {
         }
         binding.micButton.setOnClickListener { voice.startListening("tap") }
         binding.micButton.setOnLongClickListener { showTransitManual(); true }
-        binding.timerBadge.setOnClickListener { voice.onBadgeTap() }
+        binding.timerBadge.setOnClickListener { openTimers() }
         binding.timerBadge.setOnLongClickListener { voice.onBadgeLongPress(); true }
+        binding.topRightAlert.setOnClickListener { openHealth() }
+        binding.clockInclude.clockEvent.setOnClickListener { openAgenda() }
         binding.voiceCard.setOnClickListener { voice.onCardTap() }
 
-        transit = TransitBoard(this, binding.transitBoard, object : TransitBoard.Listener {
+        transit = TransitBoard(this, binding.transitBoard, prefs, object : TransitBoard.Listener {
             override fun onSelectStop(key: String) { transitStop = key; touchTransit(); fetchTransitNow() }
             override fun onToggleArrivals() { transitArrivals = !transitArrivals; touchTransit(); fetchTransitNow() }
             override fun onSetPreferred(key: String) { touchTransit(); savePrefs(JSONObject().put("preferred", key)) }
@@ -287,6 +332,7 @@ class MainActivity : AppCompatActivity() {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
             isDialogOpen = false
+            syncWakeOverride()
             applyImmersiveMode()
         }
     }
@@ -328,9 +374,14 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        if (slideshowActive && light.isNight) {
+            hideSlideshow()
+        }
+
         val frameUrl = currentSummary?.frameUrl.orEmpty()
         val idleSec = currentSummary?.idleSeconds ?: 120
-        if (!slideshowActive && frameUrl.isNotBlank() && !inTransitWindow() && !transit.isShowing &&
+        if (!slideshowActive && frameUrl.isNotBlank() && !light.isNight && !brightnessController.isBlackoutActive() &&
+            !inTransitWindow() && !transit.isShowing &&
             (System.currentTimeMillis() - lastTouchMs) > idleSec * 1000L) {
             showSlideshow()
         }
@@ -429,12 +480,57 @@ class MainActivity : AppCompatActivity() {
 
     private fun openControls() {
         isDialogOpen = true
+        syncWakeOverride()
         controlsDialog.show(
             currentScene = uiController.currentScene,
             light = brightnessController.currentLightState(),
             battery = batteryMonitor.latestState,
             summary = currentSummary
         )
+    }
+
+    private fun openTimers() {
+        if (voice.dismissRingingIfActive()) return
+        isDialogOpen = true
+        syncWakeOverride()
+        TimerDialog(
+            context = this,
+            keeper = voice.keeper,
+            onChanged = { voice.tick() },
+            onDismissed = {
+                isDialogOpen = false
+                syncWakeOverride()
+            }
+        ).show()
+    }
+
+    private fun openHealth() {
+        isDialogOpen = true
+        syncWakeOverride()
+        HealthDialog(
+            context = this,
+            repository = repository,
+            onRefreshNow = { refreshSummary() },
+            onDismissed = {
+                isDialogOpen = false
+                syncWakeOverride()
+            }
+        ).show(currentSummary, batteryMonitor.latestState, brightnessController.currentLightState())
+    }
+
+    private fun openAgenda() {
+        isDialogOpen = true
+        syncWakeOverride()
+        val events = currentSummary?.todayEvents?.takeIf { it.isNotEmpty() }
+            ?: listOfNotNull(currentSummary?.nextEvent)
+        AgendaDialog(
+            context = this,
+            onPlanCommute = { loc -> voice.askTextQuestion("when should I leave for $loc") },
+            onDismissed = {
+                isDialogOpen = false
+                syncWakeOverride()
+            }
+        ).show(events)
     }
 
     // ---------------- v2.2: departures board ----------------
@@ -474,10 +570,11 @@ class MainActivity : AppCompatActivity() {
         lastTouchMs = System.currentTimeMillis()
         transitManualUntil = System.currentTimeMillis() + 90_000L
         transitInRotation = false
-        val stale = transitStop.isNotBlank() || transitArrivals || refetch
-        transit.bind(if (stale) null else transitData, transitStop, transitArrivals, loading = stale)
+        val dropCache = transitStop.isNotBlank() || transitArrivals || transitData == null
+        val needFetch = dropCache || refetch
+        transit.bind(if (dropCache) null else transitData, transitStop, transitArrivals, loading = needFetch)
         transit.show()
-        if (stale) fetchTransitNow()
+        if (needFetch) fetchTransitNow()
     }
 
     /** Any interaction keeps the board open (90 s) and stops the rotation timer. */
@@ -506,8 +603,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun openSetup() {
         isDialogOpen = true
+        syncWakeOverride()
         SetupDialog(this, prefs, repository, location) {
             isDialogOpen = false
+            syncWakeOverride()
             voice.onSettingsChanged()
             ensurePermissions(force = true)
             transitData = null; lastTransitFetchMs = 0L
@@ -543,6 +642,7 @@ class MainActivity : AppCompatActivity() {
         val sep = if (base.contains("?")) "&" else "?"
         val layoutParam = if (binding.rootContainer.width > binding.rootContainer.height) "landscape" else "portrait"
         val url = "$base${sep}layout=$layoutParam"
+        binding.slideshowWebView.onResume()
         if (binding.slideshowWebView.url != url) {
             binding.slideshowWebView.loadUrl(url)
         }
@@ -559,6 +659,53 @@ class MainActivity : AppCompatActivity() {
         binding.slideshowOverlay.visibility = View.GONE
         slideshowActive = false
         lastTouchMs = System.currentTimeMillis()
+        binding.slideshowWebView.loadUrl("about:blank")
+        binding.slideshowWebView.onPause()
+    }
+
+    private fun syncWakeOverride() {
+        brightnessController.setForceWake(isDialogOpen || isVoiceRinging)
+    }
+
+    private fun downloadAndInstallUpdate() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            Toast.makeText(this, "Allow installing updates from Quiet Panel, then tap Update again", Toast.LENGTH_LONG).show()
+            try {
+                startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+            } catch (_: Exception) {
+            }
+            return
+        }
+        Toast.makeText(this, "Downloading Quiet Panel update…", Toast.LENGTH_SHORT).show()
+        repository.downloadApkAsync { file, err ->
+            mainHandler.post {
+                if (file == null) {
+                    Toast.makeText(this, "Update failed: ${err ?: "download error"}", Toast.LENGTH_LONG).show()
+                    return@post
+                }
+                try {
+                    val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+                    } else {
+                        Uri.fromFile(file)
+                    }
+                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, "application/vnd.android.package-archive")
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    startActivity(intent)
+                } catch (e: Exception) {
+                    Toast.makeText(this, "Install failed: ${e.message ?: "unable to launch installer"}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        voice.shutdown()
+        binding.slideshowWebView.loadUrl("about:blank")
+        binding.slideshowWebView.destroy()
+        super.onDestroy()
     }
 
     private fun applyOrientation() {

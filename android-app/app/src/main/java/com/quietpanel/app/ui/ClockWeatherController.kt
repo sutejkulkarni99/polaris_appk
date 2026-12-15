@@ -93,6 +93,7 @@ class ClockWeatherController(
             clockView.clockSec.setTextSize(TypedValue.COMPLEX_UNIT_SP, secSp)
             clockView.clockSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, subSp)
             clockView.clockSub.maxLines = if (wDp < 580f) 2 else 1
+            clockView.clockEvent.setTextSize(TypedValue.COMPLEX_UNIT_SP, (subSp * 0.85f).coerceIn(12f, 17f))
 
             val padH = (wDp * 0.035f).coerceIn(16f, 44f) * density
             val padV = (hDp * 0.036f).coerceIn(12f, 32f) * density
@@ -129,6 +130,7 @@ class ClockWeatherController(
             clockView.clockSec.setTextSize(TypedValue.COMPLEX_UNIT_SP, secSp)
             clockView.clockSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, subSp)
             clockView.clockSub.maxLines = 2
+            clockView.clockEvent.setTextSize(TypedValue.COMPLEX_UNIT_SP, (subSp * 0.85f).coerceIn(12f, 17f))
 
             val padH = (wDp * 0.055f).coerceIn(18f, 36f) * density
             val padV = (hDp * 0.042f).coerceIn(22f, 40f) * density
@@ -157,7 +159,9 @@ class ClockWeatherController(
             wxView.wxSunText.setTextSize(TypedValue.COMPLEX_UNIT_SP, (wDp * 0.034f).coerceIn(12f, 17f))
         }
 
-        updateClockSub(Date())
+        val now = Date()
+        updateClockSub(now)
+        updateClockEvent(now)
     }
 
     private fun arrangeHourlyRows(portrait: Boolean, slotIconDp: Float, slotTempSp: Float, slotTimeSp: Float) {
@@ -209,6 +213,7 @@ class ClockWeatherController(
             binding.clockInclude.clockTime.text = hhmm
             binding.weatherInclude.wxClockMini.text = hhmm
             updateClockSub(now)
+            updateClockEvent(now)
             updateSunText(now)
         }
     }
@@ -299,6 +304,44 @@ class ClockWeatherController(
             "$dateText · ${rest.joinToString(" · ")}"
         }
         binding.clockInclude.clockSub.text = Html.fromHtml(joined)
+    }
+
+    private fun updateClockEvent(now: Date) {
+        val tv = binding.clockInclude.clockEvent
+        val ev = lastSummary?.nextEvent
+        if (ev == null) {
+            tv.visibility = View.GONE
+            return
+        }
+        if (ev.allDay) {
+            tv.text = "📅 Today · ${ev.title}"
+            tv.setTextColor(ContextCompat.getColor(context, R.color.fg_soft))
+            tv.visibility = View.VISIBLE
+            return
+        }
+        if (ev.startMs <= 0L) {
+            tv.visibility = View.GONE
+            return
+        }
+        val diffMin = ((ev.startMs - now.time) / 60_000L).toInt()
+        val ongoing = now.time >= ev.startMs && ((ev.endMs > ev.startMs && now.time < ev.endMs) || diffMin >= -20)
+        if (!ongoing && diffMin !in 0..120) {
+            tv.visibility = View.GONE
+            return
+        }
+        val tail = when {
+            ongoing -> "now"
+            diffMin < 60 -> "in ${diffMin}m"
+            else -> {
+                val h = diffMin / 60
+                val m = diffMin % 60
+                if (m == 0) "in ${h}h" else "in ${h}h ${m}m"
+            }
+        }
+        val loc = if (ev.location.isNotBlank()) " · ${ev.location}" else ""
+        tv.text = "📅 ${ev.timeLabel} ${ev.title}$loc · $tail"
+        tv.setTextColor(ContextCompat.getColor(context, if (ongoing || diffMin <= 20) R.color.accent else R.color.fg_soft))
+        tv.visibility = View.VISIBLE
     }
 
     private fun updateSunText(now: Date) {
@@ -396,12 +439,14 @@ class ClockWeatherController(
             .start()
     }
 
-    fun applyNightVisuals(night: Boolean, visualDimAlpha: Float) {
+    fun applyNightVisuals(night: Boolean, visualDimAlpha: Float, blackout: Boolean = false) {
         isNightMode = night
         binding.rootContainer.setBackgroundColor(
             ContextCompat.getColor(context, if (night) R.color.bg_night else R.color.bg_day)
         )
-        binding.driftContainer.animate().alpha(visualDimAlpha).setDuration(900L).start()
+        binding.transitBoard.setBackgroundColor(
+            ContextCompat.getColor(context, if (night) R.color.bg_night else R.color.bg_day)
+        )
 
         val primaryColor = ContextCompat.getColor(context, if (night) R.color.lume else R.color.fg_primary)
         binding.clockInclude.clockTime.setTextColor(primaryColor)
@@ -421,8 +466,21 @@ class ClockWeatherController(
         binding.weatherInclude.wxDivider2.setBackgroundColor(lineColor)
         binding.weatherInclude.wxDivider3.setBackgroundColor(lineColor)
 
-        binding.handleBar.alpha = if (night) 0.25f else 0.75f
-        binding.cycleThread.visibility = if (night) View.INVISIBLE else View.VISIBLE
+        if (blackout) {
+            binding.driftContainer.animate().alpha(0f).setDuration(350L).start()
+            binding.handleBar.alpha = 0f
+            binding.cycleThread.visibility = View.INVISIBLE
+            binding.transitChip.alpha = 0f
+            binding.timerBadge.alpha = 0f
+            binding.clockInclude.clockEvent.alpha = 0f
+        } else {
+            binding.driftContainer.animate().alpha(visualDimAlpha).setDuration(900L).start()
+            binding.handleBar.alpha = if (night) 0.25f else 0.75f
+            binding.cycleThread.visibility = if (night) View.INVISIBLE else View.VISIBLE
+            binding.timerBadge.alpha = if (night) 0.65f else 1.0f
+            binding.transitChip.alpha = if (night) 0.15f else 0.45f
+            binding.clockInclude.clockEvent.alpha = if (night) 0.45f else 0.92f
+        }
     }
 
     fun updateCycleThread(snapZero: Boolean = false) {
@@ -467,5 +525,13 @@ class ClockWeatherController(
             .setDuration(40_000L)
             .setInterpolator(LinearInterpolator())
             .start()
+        listOf(binding.micButton, binding.transitChip, binding.timerBadge).forEach { v ->
+            v.animate()
+                .translationX(dx * 0.5f)
+                .translationY(dy * 0.5f)
+                .setDuration(40_000L)
+                .setInterpolator(LinearInterpolator())
+                .start()
+        }
     }
 }

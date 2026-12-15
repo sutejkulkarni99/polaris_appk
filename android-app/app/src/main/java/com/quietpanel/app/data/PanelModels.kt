@@ -2,6 +2,9 @@ package com.quietpanel.app.data
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 data class PanelSummary(
     val city: String = "Local",
@@ -18,7 +21,27 @@ data class PanelSummary(
     val reloadToken: String = "",
     val latestVersion: String = "",
     val fetchedAtMs: Long = System.currentTimeMillis(),
-    val source: DataSource = DataSource.NONE
+    val source: DataSource = DataSource.NONE,
+    val serverMetrics: ServerMetrics? = null,
+    val nextEvent: CalendarEvent? = null,
+    val todayEvents: List<CalendarEvent> = emptyList()
+)
+
+data class ServerMetrics(
+    val ramPct: Int?,
+    val swapPct: Int?,
+    val diskPct: Int?,
+    val cpuTempC: Int?,
+    val loadAvg: String
+)
+
+data class CalendarEvent(
+    val title: String,
+    val startMs: Long,
+    val endMs: Long,
+    val timeLabel: String,
+    val location: String,
+    val allDay: Boolean
 )
 
 enum class DataSource { NONE, POLARIS, OPEN_METEO, CACHE }
@@ -132,6 +155,10 @@ object PanelJsonParser {
             )
         } else null
 
+        val serverMetrics = parseServerMetrics(root.optJSONObject("server_metrics") ?: root.optJSONObject("metrics"))
+        val todayEvents = parseCalendarEvents(root.optJSONArray("today_events"))
+        val nextEvent = parseCalendarEvent(root.optJSONObject("next_event")) ?: todayEvents.firstOrNull()
+
         return PanelSummary(
             actions = actions,
             announce = announce,
@@ -147,7 +174,65 @@ object PanelJsonParser {
             weather = weather,
             smartDevices = devices,
             fetchedAtMs = fetchedAtMs,
-            source = DataSource.POLARIS
+            source = DataSource.POLARIS,
+            serverMetrics = serverMetrics,
+            nextEvent = nextEvent,
+            todayEvents = todayEvents
+        )
+    }
+
+    private fun parseServerMetrics(o: JSONObject?): ServerMetrics? {
+        if (o == null) return null
+        fun optIntOrNull(k: String): Int? = if (o.has(k) && !o.isNull(k)) o.optInt(k) else null
+        val ram = optIntOrNull("ram_pct")
+        val swap = optIntOrNull("swap_pct")
+        val disk = optIntOrNull("disk_pct")
+        val temp = optIntOrNull("cpu_temp_c")
+        val load = o.optString("load", "").trim()
+        if (ram == null && swap == null && disk == null && temp == null && load.isBlank()) return null
+        return ServerMetrics(ram, swap, disk, temp, load)
+    }
+
+    private fun parseCalendarEvents(arr: JSONArray?): List<CalendarEvent> {
+        if (arr == null || arr.length() == 0) return emptyList()
+        val out = mutableListOf<CalendarEvent>()
+        for (i in 0 until arr.length()) {
+            val ev = parseCalendarEvent(arr.optJSONObject(i))
+            if (ev != null) out.add(ev)
+        }
+        return out
+    }
+
+    private fun parseCalendarEvent(o: JSONObject?): CalendarEvent? {
+        if (o == null) return null
+        val title = o.optString("title", "").ifBlank { o.optString("summary", "") }.trim()
+        if (title.isBlank()) return null
+        val startMs = when {
+            o.has("start_ms") && !o.isNull("start_ms") -> o.optLong("start_ms", 0L)
+            o.has("start_ts") && !o.isNull("start_ts") -> o.optLong("start_ts", 0L) * 1000L
+            else -> 0L
+        }
+        val endMs = when {
+            o.has("end_ms") && !o.isNull("end_ms") -> o.optLong("end_ms", 0L)
+            o.has("end_ts") && !o.isNull("end_ts") -> o.optLong("end_ts", 0L) * 1000L
+            else -> 0L
+        }
+        val allDay = o.optBoolean("all_day", false)
+        val location = o.optString("location", "").trim()
+        val rawTime = o.optString("time", "").trim()
+        val timeLabel = when {
+            rawTime.isNotBlank() -> rawTime
+            allDay -> "All day"
+            startMs > 0L -> SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(startMs))
+            else -> ""
+        }
+        return CalendarEvent(
+            title = title,
+            startMs = startMs,
+            endMs = endMs,
+            timeLabel = timeLabel,
+            location = location,
+            allDay = allDay
         )
     }
 

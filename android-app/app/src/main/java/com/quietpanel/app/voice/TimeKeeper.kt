@@ -107,6 +107,40 @@ class TimeKeeper(private val context: Context, private val prefs: PanelPrefs) {
         save(); return t.size
     }
 
+    fun togglePauseById(id: Long): Boolean {
+        val item = items.firstOrNull { it.id == id && it.kind == Kind.TIMER } ?: return false
+        val now = System.currentTimeMillis()
+        if (item.paused) {
+            item.endAt = now + item.pausedLeft
+            item.pausedLeft = -1L
+        } else {
+            item.pausedLeft = (item.endAt - now).coerceAtLeast(0L)
+        }
+        save()
+        return true
+    }
+
+    fun adjustById(id: Long, deltaSeconds: Long): Boolean {
+        val item = items.firstOrNull { it.id == id && it.kind == Kind.TIMER } ?: return false
+        val now = System.currentTimeMillis()
+        val deltaMs = deltaSeconds * 1000L
+        if (item.paused) {
+            item.pausedLeft = (item.pausedLeft + deltaMs).coerceAtLeast(1000L)
+        } else {
+            item.endAt = (item.endAt + deltaMs).coerceAtLeast(now + 1000L)
+        }
+        save()
+        return true
+    }
+
+    fun removeById(id: Long): Boolean {
+        val idx = items.indexOfFirst { it.id == id }
+        if (idx < 0) return false
+        items.removeAt(idx)
+        save()
+        return true
+    }
+
     fun queryText(label: String): String {
         val now = System.currentTimeMillis()
         val t = timers(label).sortedBy { it.leftMs(now) }

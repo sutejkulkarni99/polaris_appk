@@ -2,6 +2,8 @@ package com.quietpanel.app.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import org.json.JSONArray
+import org.json.JSONObject
 
 class PanelPrefs(context: Context) {
     private val prefs: SharedPreferences =
@@ -182,4 +184,52 @@ class PanelPrefs(context: Context) {
     var lastReloadToken: String
         get() = prefs.getString("last_reload_token", "") ?: ""
         set(v) = prefs.edit().putString("last_reload_token", v).apply()
+
+    var nightBlackout: Boolean
+        get() = prefs.getBoolean("night_blackout", false)
+        set(v) = prefs.edit().putBoolean("night_blackout", v).apply()
+
+    // ---- v2.5: per-stop transit line filter ----
+    var transitHiddenLinesJson: String
+        get() = prefs.getString("transit_hidden_lines", "{}") ?: "{}"
+        set(v) = prefs.edit().putString("transit_hidden_lines", v).apply()
+
+    fun getHiddenLines(stopKey: String): Set<String> {
+        if (stopKey.isBlank()) return emptySet()
+        return try {
+            val root = JSONObject(transitHiddenLinesJson)
+            val arr = root.optJSONArray(stopKey) ?: return emptySet()
+            val out = mutableSetOf<String>()
+            for (i in 0 until arr.length()) {
+                val line = arr.optString(i, "").trim()
+                if (line.isNotBlank()) out.add(line)
+            }
+            out
+        } catch (_: Exception) {
+            emptySet()
+        }
+    }
+
+    fun hideTransitLine(stopKey: String, line: String) {
+        val cleanLine = line.trim()
+        if (stopKey.isBlank() || cleanLine.isBlank()) return
+        try {
+            val root = try { JSONObject(transitHiddenLinesJson) } catch (_: Exception) { JSONObject() }
+            val current = getHiddenLines(stopKey).toMutableSet()
+            current.add(cleanLine)
+            val arr = JSONArray()
+            current.forEach { arr.put(it) }
+            root.put(stopKey, arr)
+            transitHiddenLinesJson = root.toString()
+        } catch (_: Exception) {}
+    }
+
+    fun clearHiddenLines(stopKey: String) {
+        if (stopKey.isBlank()) return
+        try {
+            val root = try { JSONObject(transitHiddenLinesJson) } catch (_: Exception) { JSONObject() }
+            root.remove(stopKey)
+            transitHiddenLinesJson = root.toString()
+        } catch (_: Exception) {}
+    }
 }

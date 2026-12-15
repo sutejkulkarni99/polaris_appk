@@ -18,7 +18,7 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
     private val transitExecutor = Executors.newSingleThreadExecutor()
     private val slowClient = client.newBuilder().readTimeout(90, TimeUnit.SECONDS).writeTimeout(30, TimeUnit.SECONDS).build()
     private val cacheDir: File = context.cacheDir
-    private val appVersion: String = try {
+    val appVersion: String = try {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: ""
     } catch (_: Exception) { "" }
 
@@ -343,6 +343,70 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
                 }
             } catch (_: Exception) {
                 callback(null)
+            }
+        }
+    }
+
+    fun isUpdateAvailable(latest: String): Boolean {
+        val latestClean = latest.trim().trimStart('v', 'V')
+        val currentClean = appVersion.trim().trimStart('v', 'V')
+        if (latestClean.isEmpty() || currentClean.isEmpty()) return false
+        fun parseParts(v: String): IntArray {
+            val parts = v.split(".")
+            return IntArray(3) { i ->
+                parts.getOrNull(i)?.trim()?.takeWhile { it.isDigit() }?.toIntOrNull() ?: 0
+            }
+        }
+        val lp = parseParts(latestClean)
+        val cp = parseParts(currentClean)
+        for (i in 0 until 3) {
+            if (lp[i] != cp[i]) return lp[i] > cp[i]
+        }
+        return false
+    }
+
+    fun downloadApkAsync(callback: (File?, String?) -> Unit) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        if (baseUrl.isEmpty()) {
+            callback(null, "Polaris URL not configured")
+            return
+        }
+        ioExecutor.execute {
+            val outFile = File(cacheDir, "QuietPanel-update.apk")
+            try {
+                val dlClient = slowClient.newBuilder()
+                    .readTimeout(180, TimeUnit.SECONDS)
+                    .build()
+                val req = Request.Builder()
+                    .url("$baseUrl/api/panel/apk/latest")
+                    .build()
+                dlClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        outFile.delete()
+                        callback(null, "HTTP ${resp.code}")
+                        return@execute
+                    }
+                    val stream = resp.body?.byteStream()
+                    if (stream == null) {
+                        outFile.delete()
+                        callback(null, "Empty response")
+                        return@execute
+                    }
+                    stream.use { inp ->
+                        outFile.outputStream().use { out ->
+                            inp.copyTo(out)
+                        }
+                    }
+                    if (outFile.length() > 1_000_000L) {
+                        callback(outFile, null)
+                    } else {
+                        outFile.delete()
+                        callback(null, "Downloaded file is incomplete")
+                    }
+                }
+            } catch (e: Exception) {
+                outFile.delete()
+                callback(null, e.message ?: "Download failed")
             }
         }
     }

@@ -30,7 +30,12 @@ class ControlsDialog(
     private val onOpenSmartHome: () -> Unit,
     private val onOpenSettings: () -> Unit,
     private val onRefreshNow: () -> Unit,
-    private val onPreferencesChanged: () -> Unit
+    private val onPreferencesChanged: () -> Unit,
+    private val appVersion: String = "",
+    private val isUpdateAvailable: (String) -> Boolean = { false },
+    private val onInstallUpdate: () -> Unit = {},
+    private val onOpenTimers: () -> Unit = {},
+    private val onOpenHealth: () -> Unit = {}
 ) {
 
     private var dialog: Dialog? = null
@@ -76,6 +81,14 @@ class ControlsDialog(
         b.tileSmartHome.setOnClickListener {
             dismiss()
             onOpenSmartHome()
+        }
+        b.btnOpenTimers.setOnClickListener {
+            dismiss()
+            onOpenTimers()
+        }
+        b.btnOpenHealth.setOnClickListener {
+            dismiss()
+            onOpenHealth()
         }
         b.tileOrientation.setOnClickListener {
             armAutoClose()
@@ -210,7 +223,20 @@ class ControlsDialog(
             else -> "Offline"
         }
         val batPart = String.format(Locale.US, "%d%% %.0f°C", battery.levelPct, battery.tempC)
-        b.ctrlStatusLine.text = "$luxPart · Bat $batPart · $linkPart"
+        val verPart = if (appVersion.isNotBlank()) " · v$appVersion" else ""
+        val hasUpdate = summary != null && isUpdateAvailable(summary.latestVersion)
+        val updPart = if (hasUpdate) " · ⬇ Update v${summary!!.latestVersion}" else ""
+        b.ctrlStatusLine.text = "$luxPart · Bat $batPart · $linkPart$verPart$updPart"
+        if (hasUpdate) {
+            b.ctrlStatusLine.setTextColor(ContextCompat.getColor(context, R.color.accent))
+            b.ctrlStatusLine.setOnClickListener {
+                dismiss()
+                onInstallUpdate()
+            }
+        } else {
+            b.ctrlStatusLine.setTextColor(ContextCompat.getColor(context, R.color.fg_muted))
+            b.ctrlStatusLine.setOnClickListener(null)
+        }
 
         b.tileSlideSub.text = when {
             summary?.frameAlbumCount != null -> "${summary.frameAlbumCount} photos"
@@ -220,6 +246,15 @@ class ControlsDialog(
         val deviceCount = summary?.smartDevices?.size ?: 0
         b.tileHomeSub.text = if (deviceCount > 0) "$deviceCount devices" else "Standby"
         b.tileOrientSub.text = orientLabels[prefs.orientationMode]
+
+        val downCount = summary?.downServices?.size ?: 0
+        if (downCount > 0) {
+            b.btnOpenHealth.text = "●  $downCount down · Health"
+            b.btnOpenHealth.setTextColor(ContextCompat.getColor(context, R.color.danger_text))
+        } else {
+            b.btnOpenHealth.text = "●  Homelab & battery"
+            b.btnOpenHealth.setTextColor(ContextCompat.getColor(context, R.color.fg_soft))
+        }
 
         b.btnSwitchScene.text = if (currentScene == ClockWeatherController.Scene.CLOCK) "Show weather" else "Show clock"
         stylePill(b.btnAutoCycle, prefs.autoCycle, "Auto-cycle · ${if (prefs.autoCycle) "On" else "Paused"}")

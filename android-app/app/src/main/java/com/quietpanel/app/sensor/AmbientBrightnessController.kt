@@ -24,7 +24,8 @@ class AmbientBrightnessController(
         val source: String,
         val isNight: Boolean,
         val screenBrightness: Float,
-        val visualDimAlpha: Float
+        val visualDimAlpha: Float,
+        val isBlackout: Boolean = false
     )
 
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
@@ -35,14 +36,21 @@ class AmbientBrightnessController(
     private var hubLux: Double? = null
     private var hubLuxTs: Long = 0L
 
+    private var deviceEmaLux: Double? = null
     private var emaLux: Double? = null
     private var isNight: Boolean = false
     private var autoDimEnabled: Boolean = true
     private var forceNightDimForOverheat: Boolean = false
+    private var nightBlackoutEnabled: Boolean = false
+    private var forceWake: Boolean = false
+    private var temporaryWakeUntilMs: Long = 0L
 
     private var currentWindowBrightness: Float = 1.0f
     private var brightnessAnimator: ValueAnimator? = null
     private var lastState: LightState? = null
+    private var lastDispatchedNight: Boolean? = null
+    private var lastDispatchedBlackout: Boolean? = null
+    private var lastDispatchedAlpha: Float = -1f
 
     fun start(autoDim: Boolean) {
         autoDimEnabled = autoDim
@@ -69,6 +77,25 @@ class AmbientBrightnessController(
         }
     }
 
+    fun setNightBlackoutEnabled(enabled: Boolean) {
+        nightBlackoutEnabled = enabled
+        recompute(snap = false)
+    }
+
+    fun setForceWake(awake: Boolean) {
+        if (forceWake != awake) {
+            forceWake = awake
+            recompute(snap = true)
+        }
+    }
+
+    fun triggerTemporaryWake(durationMs: Long = 15_000L) {
+        temporaryWakeUntilMs = System.currentTimeMillis() + durationMs
+        recompute(snap = true)
+    }
+
+    fun isBlackoutActive(): Boolean = lastState?.isBlackout == true
+
     fun updateHubLux(lux: Double?) {
         if (lux != null && !lux.isNaN()) {
             hubLux = max(0.0, lux)
@@ -86,9 +113,10 @@ class AmbientBrightnessController(
     override fun onSensorChanged(event: SensorEvent?) {
         if (event?.sensor?.type != Sensor.TYPE_LIGHT || event.values.isEmpty()) return
         val reading = max(0.0, event.values[0].toDouble())
-        val first = deviceLux == null
+        val first = deviceLux == null || deviceEmaLux == null
         deviceLux = reading
         deviceLuxTs = System.currentTimeMillis()
+        deviceEmaLux = if (first) reading else (deviceEmaLux!! * 0.65 + reading * 0.35)
         recompute(snap = first)
     }
 
@@ -100,26 +128,37 @@ class AmbientBrightnessController(
         val hour = cal.get(Calendar.HOUR_OF_DAY)
         val nightSchedule = (hour >= 23 || hour < 7)
 
-        val (rawLux, src) = when {
-            deviceLux != null && (now - deviceLuxTs) < 25_000L -> deviceLux to "sensor"
+        if ((now - deviceLuxTs) >= 25_000L) {
+            deviceEmaLux = null
+        }
+
+        val (activeLux, src) = when {
+            deviceEmaLux != null -> deviceEmaLux to "sensor"
             hubLux != null && (now - hubLuxTs) < 120_000L -> hubLux to "hub"
             else -> null to "time"
         }
 
-        if (rawLux == null) {
-            emaLux = null
+        emaLux = activeLux
+        if (activeLux == null) {
             isNight = nightSchedule
         } else {
-            emaLux = if (emaLux == null || snap) rawLux else (emaLux!! * 0.65 + rawLux * 0.35)
             // Hysteresis prevents night/day flicker near 8 lux
             isNight = if (isNight) {
-                emaLux!! <= 11.0
+                activeLux <= 11.0
             } else {
-                emaLux!! < 7.5
+                activeLux < 7.5
             }
         }
 
-        val (targetBright, targetAlpha) = computeBrightness(emaLux, isNight)
+        val awakeOverride = forceWake || now < temporaryWakeUntilMs
+        val blackout = isNight && nightBlackoutEnabled && !awakeOverride && !forceNightDimForOverheat
+
+        val (baseBright, baseAlpha) = computeBrightness(emaLux, isNight)
+        val (targetBright, targetAlpha) = when {
+            blackout -> 0.01f to 0.0f
+            !forceNightDimForOverheat && isNight && awakeOverride -> max(baseBright, 0.35f) to 1.0f
+            else -> baseBright to baseAlpha
+        }
         animateWindowBrightness(targetBright, snap)
 
         val state = LightState(
@@ -127,10 +166,20 @@ class AmbientBrightnessController(
             source = src,
             isNight = isNight,
             screenBrightness = targetBright,
-            visualDimAlpha = targetAlpha
+            visualDimAlpha = targetAlpha,
+            isBlackout = blackout
         )
         lastState = state
-        onLightStateChanged(state)
+        if (snap ||
+            isNight != lastDispatchedNight ||
+            blackout != lastDispatchedBlackout ||
+            abs(targetAlpha - lastDispatchedAlpha) >= 0.015f
+        ) {
+            lastDispatchedNight = isNight
+            lastDispatchedBlackout = blackout
+            lastDispatchedAlpha = targetAlpha
+            onLightStateChanged(state)
+        }
     }
 
     private fun computeBrightness(lux: Double?, night: Boolean): Pair<Float, Float> {

@@ -206,6 +206,41 @@
                 </LinearLayout>
             </LinearLayout>
 
+            <!-- 2 Quick Utility Pills: Timers & Health -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="7dp"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/btnOpenTimers"
+                    android:layout_width="0dp"
+                    android:layout_height="34dp"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_pill"
+                    android:ellipsize="end"
+                    android:gravity="center"
+                    android:maxLines="1"
+                    android:text="⏱  Timers &amp; alarms"
+                    android:textColor="@color/fg_soft"
+                    android:textSize="12sp" />
+
+                <TextView
+                    android:id="@+id/btnOpenHealth"
+                    android:layout_width="0dp"
+                    android:layout_height="34dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_pill"
+                    android:ellipsize="end"
+                    android:gravity="center"
+                    android:maxLines="1"
+                    android:text="●  Homelab &amp; battery"
+                    android:textColor="@color/fg_soft"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
             <View
                 android:layout_width="match_parent"
                 android:layout_height="1dp"

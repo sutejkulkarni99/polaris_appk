@@ -27,6 +27,8 @@ class SettingsDialog(
     private val wakeStatus: String = "",
     private val voiceStatus: String = "",
     private val onRunSetup: () -> Unit = {},
+    private val latestVersion: String = "",
+    private val onInstallUpdate: () -> Unit = {},
     private val onSaved: () -> Unit
 ) {
     private fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).toInt()
@@ -83,6 +85,17 @@ class SettingsDialog(
         // ---- v2 section, built in code and inserted above the Cancel/Save row ----
         val content = (b.root.getChildAt(0) as ScrollView).getChildAt(0) as LinearLayout
         val v2 = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        val hasUpdate = repository.isUpdateAvailable(latestVersion)
+        v2.addView(label("App: v${repository.appVersion}" + (if (hasUpdate) " · Update v$latestVersion ready" else " · up to date")))
+        if (hasUpdate) {
+            v2.addView(TextView(context).apply {
+                text = "⬇ Download & install v$latestVersion ›"
+                textSize = 14f
+                setTextColor(ContextCompat.getColor(context, R.color.accent))
+                setPadding(0, dp(8), 0, dp(8))
+                setOnClickListener { dialogRef?.dismiss(); onInstallUpdate() }
+            })
+        }
         v2.addView(label("Setup: ${prefs.deviceId} · ${if (prefs.profile == "local") "Local voice" else "Thin"} · " +
             (if (prefs.fixedPosition) "fixed position" else "follows device") + (if (prefs.room.isNotBlank()) " · room ${prefs.room}" else "")))
         v2.addView(label("Speech: $voiceStatus", top = 2))
@@ -113,7 +126,8 @@ class SettingsDialog(
         val swLoc = sw("Use location (position from setup) for weather, city & departures", prefs.useLocation)
         val swFollow = sw("Follow-up: listen again when Polaris asks a question", prefs.followUp)
         val swBrief = sw("Morning briefing on the first wave after 06:00", prefs.morningBriefing)
-        listOf(swVoice, swWake, swLead, swSpeak, swFollow, swWave, swBrief, swLoc).forEach { v2.addView(it) }
+        val swBlackout = sw("Night blackout: pure black screen at night (wave or tap to peek 15s)", prefs.nightBlackout)
+        listOf(swVoice, swWake, swLead, swSpeak, swFollow, swWave, swBrief, swBlackout, swLoc).forEach { v2.addView(it) }
 
         v2.addView(label("Departures screen in the rotation (hours, 0–24). Same value = off, 0 and 24 = all day"))
         val trow = LinearLayout(context).apply {
@@ -186,6 +200,7 @@ class SettingsDialog(
             prefs.proximityWave = swWave.isChecked
             prefs.useLocation = swLoc.isChecked
             prefs.followUp = swFollow.isChecked
+            prefs.nightBlackout = swBlackout.isChecked
 
             dialog.dismiss()
             onSaved()
