@@ -38,6 +38,12 @@ jobs:
           rm -rf "$D/rescore" "$D/rnnlm"
           ls -la "$D"; du -sh "$D"
 
+      - name: Ensure debug.keystore exists
+        run: |
+          if [ ! -f android-app/app/debug.keystore ]; then
+            keytool -genkeypair -v -keystore android-app/app/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=QuietPanel,OU=Homelab,O=Polaris,L=Munich,ST=Bayern,C=DE"
+          fi
+
       - name: Build Debug APK
         working-directory: android-app
         run: gradle assembleDebug --no-daemon --stacktrace
