@@ -103,7 +103,17 @@ data class SmartDevice(
     val name: String,
     val subtitle: String,
     val isOn: Boolean,
-    val interactive: Boolean
+    val interactive: Boolean,
+    val brightness: Int? = null,
+    val colorTempK: Int? = null,
+    val supportsDim: Boolean = false,
+    val supportsColorTemp: Boolean = false
+)
+
+data class ShoppingItem(
+    val id: String,
+    val name: String,
+    val completed: Boolean = false
 )
 
 object PanelJsonParser {
@@ -256,13 +266,25 @@ object PanelJsonParser {
         val out = mutableListOf<SmartDevice>()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
+            val brightness = if (o.has("brightness") && !o.isNull("brightness")) {
+                o.optInt("brightness").coerceIn(0, 100)
+            } else null
+            val colorTempK = if (o.has("color_temp_k") && !o.isNull("color_temp_k")) {
+                o.optInt("color_temp_k")
+            } else null
+            val supportsDim = o.optBoolean("supports_dim", brightness != null)
+            val supportsColorTemp = o.optBoolean("supports_color_temp", colorTempK != null)
             out.add(
                 SmartDevice(
                     id = o.optString("id", "dev_$i"),
                     name = o.optString("name", "Device ${i + 1}"),
                     subtitle = o.optString("subtitle", if (o.optBoolean("on", false)) "On" else "Off"),
                     isOn = o.optBoolean("on", false),
-                    interactive = o.optBoolean("interactive", true)
+                    interactive = o.optBoolean("interactive", true),
+                    brightness = brightness,
+                    colorTempK = colorTempK,
+                    supportsDim = supportsDim,
+                    supportsColorTemp = supportsColorTemp
                 )
             )
         }

@@ -149,6 +149,16 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
     }
 
     fun toggleSmartDeviceAsync(device: SmartDevice, callback: (Boolean, String?) -> Unit) {
+        setSmartDeviceAsync(device, on = !device.isOn, callback = callback)
+    }
+
+    fun setSmartDeviceAsync(
+        device: SmartDevice,
+        on: Boolean? = null,
+        brightness: Int? = null,
+        preset: String? = null,
+        callback: (Boolean, String?) -> Unit
+    ) {
         val baseUrl = normalizeUrl(prefs.serverUrl)
         if (baseUrl.isEmpty() || !device.interactive) {
             callback(false, "Connect Polaris with smart-home endpoints to control bulbs")
@@ -156,21 +166,142 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
         }
         ioExecutor.execute {
             try {
-                val payload = JSONObject().apply {
+                val json = JSONObject().apply {
                     put("id", device.id)
-                    put("on", !device.isOn)
+                    if (on != null) put("on", on)
+                    if (brightness != null) put("brightness", brightness.coerceIn(1, 100))
+                    if (!preset.isNullOrBlank()) put("preset", preset)
                 }.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
 
                 val req = Request.Builder()
-                    .url("$baseUrl/api/panel/home/toggle")
+                    .url("$baseUrl/api/panel/home/set")
+                    .post(json)
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        callback(true, null)
+                        return@execute
+                    }
+                    if ((resp.code == 404 || resp.code == 405) && on != null) {
+                        val fbPayload = JSONObject().apply {
+                            put("id", device.id)
+                            put("on", on)
+                        }.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+                        val fbReq = Request.Builder()
+                            .url("$baseUrl/api/panel/home/toggle")
+                            .post(fbPayload)
+                            .build()
+                        client.newCall(fbReq).execute().use { fbResp ->
+                            if (fbResp.isSuccessful) callback(true, null)
+                            else callback(false, "HTTP ${fbResp.code}")
+                        }
+                        return@execute
+                    }
+                    callback(false, "HTTP ${resp.code}")
+                }
+            } catch (e: Exception) {
+                callback(false, e.message ?: "Smart-home update failed")
+            }
+        }
+    }
+
+    fun fetchShoppingAsync(callback: (List<ShoppingItem>?, String?) -> Unit) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        if (baseUrl.isEmpty()) {
+            callback(null, "Polaris not configured")
+            return
+        }
+        ioExecutor.execute {
+            try {
+                val req = Request.Builder()
+                    .url("$baseUrl/api/panel/shopping?device_id=" + enc(prefs.deviceId))
+                    .header("Cache-Control", "no-store")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.code == 200) {
+                        val body = resp.body?.string().orEmpty()
+                        val arr = JSONObject(body).optJSONArray("items")
+                        val out = mutableListOf<ShoppingItem>()
+                        if (arr != null) {
+                            for (i in 0 until arr.length()) {
+                                val el = arr.opt(i)
+                                if (el is JSONObject) {
+                                    val name = el.optString("name", "").ifBlank { el.optString("summary", "") }.trim()
+                                    if (name.isNotBlank()) {
+                                        val id = el.optString("id", "").ifBlank { name }
+                                        out.add(ShoppingItem(id, name, el.optBoolean("completed", false)))
+                                    }
+                                } else {
+                                    val s = arr.optString(i, "").trim()
+                                    if (s.isNotBlank()) out.add(ShoppingItem(s, s, false))
+                                }
+                            }
+                        }
+                        callback(out, null)
+                        return@execute
+                    }
+                    if (resp.code == 404) {
+                        val fbUrl = "$baseUrl/api/panel/voice/text?speak=0&q=" +
+                            enc("what is on my shopping list") + "&device_id=" + enc(prefs.deviceId)
+                        slowClient.newCall(Request.Builder().url(fbUrl).build()).execute().use { fbResp ->
+                            if (!fbResp.isSuccessful) {
+                                callback(null, "HTTP ${fbResp.code}")
+                                return@execute
+                            }
+                            val card = try {
+                                JSONObject(fbResp.body?.string().orEmpty()).optString("card", "")
+                            } catch (_: Exception) { "" }
+                            val out = card.split('\n').mapNotNull { raw ->
+                                val clean = raw.trim().removePrefix("• ").removePrefix("- ").trim()
+                                if (clean.isBlank()) null else ShoppingItem(clean, clean, false)
+                            }
+                            callback(out, null)
+                        }
+                        return@execute
+                    }
+                    callback(null, "HTTP ${resp.code}")
+                }
+            } catch (e: Exception) {
+                callback(null, e.message ?: "Shopping list unavailable")
+            }
+        }
+    }
+
+    fun mutateShoppingAsync(action: String, itemName: String, callback: (Boolean, String?) -> Unit) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        val clean = itemName.trim()
+        if (baseUrl.isEmpty() || clean.isBlank()) {
+            callback(false, "Polaris not configured")
+            return
+        }
+        ioExecutor.execute {
+            try {
+                val payload = JSONObject().apply {
+                    put("action", action)
+                    put("item", clean)
+                }.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+                val req = Request.Builder()
+                    .url("$baseUrl/api/panel/shopping?device_id=" + enc(prefs.deviceId))
                     .post(payload)
                     .build()
                 client.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) callback(true, null)
-                    else callback(false, "HTTP ${resp.code}")
+                    if (resp.isSuccessful) {
+                        callback(true, null)
+                        return@execute
+                    }
+                    if (resp.code == 404) {
+                        val q = if (action == "add") "add $clean to my shopping list" else "remove $clean from my shopping list"
+                        val fbUrl = "$baseUrl/api/panel/voice/text?speak=0&q=" +
+                            enc(q) + "&device_id=" + enc(prefs.deviceId)
+                        slowClient.newCall(Request.Builder().url(fbUrl).build()).execute().use { fbResp ->
+                            callback(fbResp.isSuccessful, if (fbResp.isSuccessful) null else "HTTP ${fbResp.code}")
+                        }
+                        return@execute
+                    }
+                    callback(false, "HTTP ${resp.code}")
                 }
             } catch (e: Exception) {
-                callback(false, e.message ?: "Toggle failed")
+                callback(false, e.message ?: "Shopping update failed")
             }
         }
     }
@@ -222,7 +353,7 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
             try {
                 val body = wav.toRequestBody("audio/wav".toMediaType())
                 val req = Request.Builder()
-                    .url("$baseUrl/api/panel/voice?device_id=" + enc(prefs.deviceId))
+                    .url("$baseUrl/api/panel/voice?device_id=" + enc(prefs.deviceId) + "&lang=" + enc(prefs.language))
                     .post(body)
                     .build()
                 slowClient.newCall(req).execute().use { resp -> callback(parseVoice(resp)) }
@@ -238,7 +369,7 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
         if (baseUrl.isEmpty()) { callback(VoiceResult("", "", null, "", 0, "Polaris not configured")); return }
         voiceExecutor.execute {
             try {
-                val url = "$baseUrl/api/panel/voice/text?speak=" + (if (speak) "1" else "0") + "&q=" + enc(text) + "&device_id=" + enc(prefs.deviceId)
+                val url = "$baseUrl/api/panel/voice/text?speak=" + (if (speak) "1" else "0") + "&q=" + enc(text) + "&device_id=" + enc(prefs.deviceId) + "&lang=" + enc(prefs.language)
                 slowClient.newCall(Request.Builder().url(url).build()).execute().use { resp -> callback(parseVoice(resp)) }
             } catch (e: Exception) {
                 callback(VoiceResult("", "", null, "", 0, e.message ?: "Request failed"))
@@ -252,7 +383,7 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
         if (baseUrl.isEmpty() || text.isBlank()) { callback(null); return }
         voiceExecutor.execute {
             try {
-                val url = "$baseUrl/api/panel/say?text=" + enc(text) + "&device_id=" + enc(prefs.deviceId)
+                val url = "$baseUrl/api/panel/say?text=" + enc(text) + "&device_id=" + enc(prefs.deviceId) + "&lang=" + enc(prefs.language)
                 slowClient.newCall(Request.Builder().url(url).build()).execute().use { resp ->
                     val o = try { JSONObject(resp.body?.string().orEmpty()) } catch (_: Exception) { JSONObject() }
                     callback(if (resp.isSuccessful && !o.isNull("audio_url")) o.optString("audio_url", "").ifBlank { null } else null)

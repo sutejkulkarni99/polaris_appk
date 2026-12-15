@@ -34,7 +34,8 @@ class VoiceController(
     private val onNeedPermission: () -> Unit,
     private val onShowTransit: (arrivals: Boolean, stop: String) -> Unit,
     private val isPolarisOnline: () -> Boolean = { true },
-    private val onRingingChanged: (Boolean) -> Unit = {}
+    private val onRingingChanged: (Boolean) -> Unit = {},
+    private val onShowShopping: () -> Unit = {}
 ) {
     enum class State { IDLE, LISTENING, THINKING, SPEAKING, RINGING }
 
@@ -47,7 +48,7 @@ class VoiceController(
     private val inCall: Boolean get() = try { audio.mode == AudioManager.MODE_IN_CALL || audio.mode == AudioManager.MODE_IN_COMMUNICATION || audio.mode == AudioManager.MODE_RINGTONE } catch (_: Exception) { false }
     private var wasInCall = false
     private val vosk = VoskEngine(activity, { prefs.wakeThreshold }, { prefs.wakeNeedsLead }, { main.post { onWakeWord() } }, { w -> main.post { onCommandWord(w) } })
-    private val local = LocalSpeech(activity)
+    private val local = LocalSpeech(activity) { prefs.language }
     private var localSttBroken = false
     private val useLocalStt: Boolean get() = prefs.profile == "local" && !localSttBroken && local.sttAvailable
     private val useLocalTts: Boolean get() = prefs.profile == "local" && local.ttsReady
@@ -91,6 +92,7 @@ class VoiceController(
 
     fun onSettingsChanged() {
         localSttBroken = false
+        local.syncLanguage()
         if (prefs.profile == "local") local.initTts()
         updateMicButton()
         vosk.stop()
@@ -242,7 +244,7 @@ class VoiceController(
             return
         }
         if (!isPolarisOnline()) {
-            val off = OfflineRules.handle(text)
+            val off = OfflineRules.handle(text, prefs.language)
             if (off != null) {
                 val localReply = runActions(off.second) ?: off.first
                 showCard("Polaris offline · on panel", "“$text”", localReply)
@@ -290,8 +292,9 @@ class VoiceController(
         if (state != State.IDLE || prefs.serverUrl.isBlank()) return
         onActivity()
         state = State.THINKING
-        showCard("Good morning", "", "…")
-        repository.sendTextAsync("good morning", speak = !useLocalTts) { res -> main.post { onResult(res, showHeard = false) } }
+        val isDe = prefs.language == "de"
+        showCard(if (isDe) "Guten Morgen" else "Good morning", "", "…")
+        repository.sendTextAsync(if (isDe) "guten morgen" else "good morning", speak = !useLocalTts) { res -> main.post { onResult(res, showHeard = false) } }
     }
 
     fun dismissRingingIfActive(): Boolean {
@@ -327,7 +330,7 @@ class VoiceController(
         if (state != State.THINKING) return // interrupted (ringing, new wake word)
         if (res.error != null) {
             val heard = lastHeardLocal; lastHeardLocal = ""
-            val off = if (heard.isNotBlank()) OfflineRules.handle(heard) else null
+            val off = if (heard.isNotBlank()) OfflineRules.handle(heard, prefs.language) else null
             if (off != null) {
                 // Polaris unreachable: simple timer / time commands still work on the panel
                 val localReply = runActions(off.second) ?: off.first
@@ -383,7 +386,10 @@ class VoiceController(
                 "alarm_set" -> keeper.setAlarm(a.optLong("at"), label, a.optString("repeat", ""))
                 "alarm_cancel" -> if (keeper.cancelAlarms() == 0) reply = "There are no alarms set."
                 "reminder" -> keeper.addReminder(a.optLong("at"), a.optString("text", "Reminder."))
-                "show" -> if (a.optString("what") == "transit") onShowTransit(a.optBoolean("arrivals", false), a.optString("stop", ""))
+                "show" -> when (a.optString("what")) {
+                    "transit" -> onShowTransit(a.optBoolean("arrivals", false), a.optString("stop", ""))
+                    "shopping" -> onShowShopping()
+                }
             }
         }
         tick()

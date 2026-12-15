@@ -232,4 +232,9 @@ class PanelPrefs(context: Context) {
             transitHiddenLinesJson = root.toString()
         } catch (_: Exception) {}
     }
+
+    // ---- v2.6: voice language ----
+    var language: String
+        get() = prefs.getString("voice_lang", "en") ?: "en"
+        set(v) = prefs.edit().putString("voice_lang", if (v.trim().lowercase().startsWith("de")) "de" else "en").apply()
 }

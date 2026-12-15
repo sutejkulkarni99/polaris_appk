@@ -35,6 +35,7 @@ class ControlsDialog(
     private val isUpdateAvailable: (String) -> Boolean = { false },
     private val onInstallUpdate: () -> Unit = {},
     private val onOpenTimers: () -> Unit = {},
+    private val onOpenShopping: () -> Unit = {},
     private val onOpenHealth: () -> Unit = {}
 ) {
 
@@ -85,6 +86,10 @@ class ControlsDialog(
         b.btnOpenTimers.setOnClickListener {
             dismiss()
             onOpenTimers()
+        }
+        b.btnOpenShopping.setOnClickListener {
+            dismiss()
+            onOpenShopping()
         }
         b.btnOpenHealth.setOnClickListener {
             dismiss()
@@ -249,10 +254,10 @@ class ControlsDialog(
 
         val downCount = summary?.downServices?.size ?: 0
         if (downCount > 0) {
-            b.btnOpenHealth.text = "●  $downCount down · Health"
+            b.btnOpenHealth.text = "●  $downCount down"
             b.btnOpenHealth.setTextColor(ContextCompat.getColor(context, R.color.danger_text))
         } else {
-            b.btnOpenHealth.text = "●  Homelab & battery"
+            b.btnOpenHealth.text = "●  Health"
             b.btnOpenHealth.setTextColor(ContextCompat.getColor(context, R.color.fg_soft))
         }
 

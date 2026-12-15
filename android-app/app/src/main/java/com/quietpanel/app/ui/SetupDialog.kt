@@ -122,6 +122,14 @@ class SetupDialog(
         rgProfile.check(if (curLocal) 101 else 102)
         col.addView(rgProfile)
 
+        // --- language ---
+        col.addView(label("Voice language"))
+        val rgLang = RadioGroup(activity).apply { orientation = RadioGroup.HORIZONTAL }
+        rgLang.addView(radio("English", 401))
+        rgLang.addView(radio("Deutsch", 402))
+        rgLang.check(if (prefs.language == "de") 402 else 401)
+        col.addView(rgLang)
+
         // --- position ---
         col.addView(label("Panel position (used for departures, walk times and weather)"))
         val rgPos = RadioGroup(activity).apply { orientation = RadioGroup.VERTICAL }
@@ -193,9 +201,10 @@ class SetupDialog(
             prefs.deviceId = editId.text.toString()
             prefs.room = editRoom.text.toString()
             prefs.profile = if (rgProfile.checkedRadioButtonId == 101) "local" else "thin"
+            prefs.language = if (rgLang.checkedRadioButtonId == 402) "de" else "en"
             prefs.fixedPosition = fixed
             prefs.useLocation = true
-            val body = JSONObject().put("profile", prefs.profile).put("room", prefs.room)
+            val body = JSONObject().put("profile", prefs.profile).put("room", prefs.room).put("lang", prefs.language)
             val la = posLat; val lo = posLon
             if (fixed && la != null && lo != null) {
                 location.storeFixed(la, lo, posAcc, posLabel)

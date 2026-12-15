@@ -38,6 +38,7 @@ import com.quietpanel.app.ui.ControlsDialog
 import com.quietpanel.app.ui.HealthDialog
 import com.quietpanel.app.ui.SceneGestures
 import com.quietpanel.app.ui.SettingsDialog
+import com.quietpanel.app.ui.ShoppingDialog
 import com.quietpanel.app.ui.SmartHomeDialog
 import com.quietpanel.app.ui.TimerDialog
 import com.quietpanel.app.ui.TransitBoard
@@ -140,6 +141,7 @@ class MainActivity : AppCompatActivity() {
             isUpdateAvailable = { repository.isUpdateAvailable(it) },
             onInstallUpdate = { downloadAndInstallUpdate() },
             onOpenTimers = { openTimers() },
+            onOpenShopping = { openShopping() },
             onOpenHealth = { openHealth() },
             onSwitchScene = {
                 val next = if (uiController.currentScene == ClockWeatherController.Scene.CLOCK) {
@@ -166,10 +168,10 @@ class MainActivity : AppCompatActivity() {
                         syncWakeOverride()
                         openControls()
                     },
-                    onRefreshNeeded = {
+                    onRefreshNeeded = { refreshSummary() },
+                    onDismissed = {
                         isDialogOpen = false
                         syncWakeOverride()
-                        refreshSummary()
                     }
                 ).show(currentSummary?.smartDevices.orEmpty(), currentSummary?.actions.orEmpty())
             },
@@ -250,7 +252,8 @@ class MainActivity : AppCompatActivity() {
             onRingingChanged = { ringing ->
                 isVoiceRinging = ringing
                 syncWakeOverride()
-            }
+            },
+            onShowShopping = { openShopping() }
         )
         brightnessController.setNightBlackoutEnabled(prefs.nightBlackout)
         proximity = ProximityWave(this) {
@@ -497,6 +500,19 @@ class MainActivity : AppCompatActivity() {
             context = this,
             keeper = voice.keeper,
             onChanged = { voice.tick() },
+            onDismissed = {
+                isDialogOpen = false
+                syncWakeOverride()
+            }
+        ).show()
+    }
+
+    private fun openShopping() {
+        isDialogOpen = true
+        syncWakeOverride()
+        ShoppingDialog(
+            context = this,
+            repository = repository,
             onDismissed = {
                 isDialogOpen = false
                 syncWakeOverride()

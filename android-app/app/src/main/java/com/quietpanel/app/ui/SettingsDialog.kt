@@ -154,6 +154,15 @@ class SettingsDialog(
         }
         rgPace.check(when (prefs.walkPace) { "relaxed" -> 301; "brisk" -> 303; else -> 302 })
         v2.addView(rgPace)
+        v2.addView(label("Voice language"))
+        val rgLang = android.widget.RadioGroup(context).apply { orientation = android.widget.RadioGroup.HORIZONTAL }
+        listOf("English" to 401, "Deutsch" to 402).forEach { (name, id) ->
+            rgLang.addView(android.widget.RadioButton(context).apply {
+                text = name; this.id = id; textSize = 13f; setTextColor(ContextCompat.getColor(context, R.color.fg_soft))
+            })
+        }
+        rgLang.check(if (prefs.language == "de") 402 else 401)
+        v2.addView(rgLang)
         v2.addView(label("Tips: 🚆 (bottom left) or long-press the mic = departures · tap the timer badge for time left, long-press to cancel.", top = 8))
         content.addView(v2, (content.childCount - 1).coerceAtLeast(0))
 
@@ -189,9 +198,13 @@ class SettingsDialog(
             prefs.transitDurSec = editTDur.text.toString().toIntOrNull() ?: 20
             prefs.morningBriefing = swBrief.isChecked
             val pace = when (rgPace.checkedRadioButtonId) { 301 -> "relaxed"; 303 -> "brisk"; else -> "normal" }
-            if (pace != prefs.walkPace) {
-                prefs.walkPace = pace
-                repository.setDevicePrefsAsync(org.json.JSONObject().put("pace", pace))
+            val lang = if (rgLang.checkedRadioButtonId == 402) "de" else "en"
+            val paceChanged = pace != prefs.walkPace
+            val langChanged = lang != prefs.language
+            prefs.walkPace = pace
+            prefs.language = lang
+            if (paceChanged || langChanged) {
+                repository.setDevicePrefsAsync(org.json.JSONObject().put("pace", pace).put("lang", lang))
             }
             prefs.voiceEnabled = swVoice.isChecked
             prefs.wakeWordEnabled = swWake.isChecked

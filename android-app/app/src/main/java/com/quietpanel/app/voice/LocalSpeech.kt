@@ -19,10 +19,14 @@ import java.util.Locale
  * (Android's recognizer, offline when the language pack is installed, and Android's TTS).
  * Polaris only gets the recognised text and returns the answer + actions.
  */
-class LocalSpeech(private val context: Context) {
+class LocalSpeech(
+    private val context: Context,
+    private val langProvider: () -> String = { "en" }
+) {
     private val main = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
+    private var appliedTtsLang: String? = null
     @Volatile var ttsReady = false
         private set
     private var onSpoken: (() -> Unit)? = null
@@ -37,8 +41,7 @@ class LocalSpeech(private val context: Context) {
             main.post {
                 val t = tts ?: return@post
                 if (status == TextToSpeech.SUCCESS) {
-                    val r = t.setLanguage(Locale.US)
-                    ttsReady = r != TextToSpeech.LANG_MISSING_DATA && r != TextToSpeech.LANG_NOT_SUPPORTED
+                    syncLanguage()
                     t.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
                     t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
@@ -54,10 +57,20 @@ class LocalSpeech(private val context: Context) {
         }
     }
 
+    fun syncLanguage() {
+        val t = tts ?: return
+        val lang = if (langProvider() == "de") "de" else "en"
+        val locale = if (lang == "de") Locale.GERMANY else Locale.US
+        val r = t.setLanguage(locale)
+        ttsReady = r != TextToSpeech.LANG_MISSING_DATA && r != TextToSpeech.LANG_NOT_SUPPORTED
+        appliedTtsLang = lang
+    }
+
     /** Speak; [done] runs when finished or stopped by an error. Returns false if TTS is not ready. */
     fun speak(text: String, done: () -> Unit): Boolean {
-        val t = tts
-        if (!ttsReady || t == null || text.isBlank()) return false
+        val t = tts ?: return false
+        if (appliedTtsLang != langProvider()) syncLanguage()
+        if (!ttsReady || text.isBlank()) return false
         onSpoken = done
         val id = "qp" + System.currentTimeMillis()
         if (Build.VERSION.SDK_INT >= 21) t.speak(text, TextToSpeech.QUEUE_FLUSH, Bundle(), id)
@@ -86,6 +99,9 @@ class LocalSpeech(private val context: Context) {
             finished = true
             main.post { try { r.destroy() } catch (_: Exception) {}; if (recognizer === r) recognizer = null; done(t, e, fatal) }
         }
+        val isDe = langProvider() == "de"
+        val langTag = if (isDe) "de-DE" else "en-US"
+        val notCaught = if (isDe) "Nicht verstanden" else "Didn't catch that"
         r.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {}
             override fun onBeginningOfSpeech() {}
@@ -94,7 +110,7 @@ class LocalSpeech(private val context: Context) {
             override fun onEndOfSpeech() {}
             override fun onError(error: Int) {
                 when (error) {
-                    SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> end(null, "Didn't catch that", false)
+                    SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> end(null, notCaught, false)
                     SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT, SpeechRecognizer.ERROR_SERVER,
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS, SpeechRecognizer.ERROR_CLIENT -> end(null, "Local recognizer error $error", true)
                     SpeechRecognizer.ERROR_RECOGNIZER_BUSY, SpeechRecognizer.ERROR_AUDIO -> end(null, "Mic busy ($error)", false)
@@ -103,7 +119,7 @@ class LocalSpeech(private val context: Context) {
             }
             override fun onResults(results: Bundle?) {
                 val t = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
-                if (t.isNullOrBlank()) end(null, "Didn't catch that", false) else end(t, null, false)
+                if (t.isNullOrBlank()) end(null, notCaught, false) else end(t, null, false)
             }
             override fun onPartialResults(partialResults: Bundle?) {
                 partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let { if (it.isNotBlank()) partial(it) }
@@ -112,7 +128,8 @@ class LocalSpeech(private val context: Context) {
         })
         val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langTag)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
@@ -122,7 +139,7 @@ class LocalSpeech(private val context: Context) {
         try { r.startListening(i) } catch (e: Exception) { end(null, "Recognizer: ${e.message}", true) }
         // safety net
         main.postDelayed({ if (!finished) { try { r.stopListening() } catch (_: Exception) {} } }, 10_000L)
-        main.postDelayed({ end(null, "Didn't catch that", false) }, 14_000L)
+        main.postDelayed({ end(null, notCaught, false) }, 14_000L)
     }
 
     fun cancelListen() {
