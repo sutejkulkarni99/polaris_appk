@@ -133,6 +133,10 @@ class PanelPrefs(context: Context) {
         get() = prefs.getBoolean("proximity_wave", true)
         set(v) = prefs.edit().putBoolean("proximity_wave", v).apply()
 
+    var useProximityWave: Boolean
+        get() = proximityWave
+        set(v) { proximityWave = v }
+
     var speakReplies: Boolean
         get() = prefs.getBoolean("speak_replies", true)
         set(v) = prefs.edit().putBoolean("speak_replies", v).apply()
@@ -270,4 +274,24 @@ class PanelPrefs(context: Context) {
     var cachedGeoLon: String
         get() = prefs.getString("cached_geo_lon", "") ?: ""
         set(v) = prefs.edit().putString("cached_geo_lon", v).apply()
+
+    // ---- v2.8: slideshow air-swipe & strict wake sensitivity ----
+    var slideshowAirSwipe: Boolean
+        get() = prefs.getBoolean("slideshow_air_swipe", true)
+        set(v) = prefs.edit().putBoolean("slideshow_air_swipe", v).apply()
+
+    var wakeSensitivity: String
+        get() = when (prefs.getString("wake_sensitivity", "low")?.trim()?.lowercase()) {
+            "normal" -> "normal"
+            "high" -> "high"
+            else -> "low"
+        }
+        set(v) {
+            val normalized = when (v.trim().lowercase()) {
+                "normal" -> "normal"
+                "high" -> "high"
+                else -> "low"
+            }
+            prefs.edit().putString("wake_sensitivity", normalized).apply()
+        }
 }

@@ -206,11 +206,13 @@ class SettingsDialog(
         val swNightLock = sw("Night clock lock: lock clock screen at night", prefs.nightLockClock)
         val swNightBlackout = sw("Night blackout: pure black screen at night", prefs.nightBlackout)
         val swSensorDim = sw("Sensor auto-dim: auto brightness", prefs.sensorDimEnabled)
-        listOf(swShowSec, swNightLock, swNightBlackout, swSensorDim).forEach { secDisplay.addView(it) }
+        val swAirSwipe = sw("Slideshow air-swipe (wave for next photo)", prefs.slideshowAirSwipe)
+        listOf(swShowSec, swNightLock, swNightBlackout, swSensorDim, swAirSwipe).forEach { secDisplay.addView(it) }
         sheet.container.addView(secDisplay)
 
         // ---- 2. Voice & Language ----
         var selectedLang = prefs.language
+        var selectedSensitivity = prefs.wakeSensitivity
         sheet.container.addView(PanelSheet.sectionTitle(context, "Voice & Language", topDp = 4))
         val secVoice = bentoCard()
         secVoice.addView(segmentedRow(
@@ -218,8 +220,13 @@ class SettingsDialog(
             options = listOf("English" to "en", "Deutsch" to "de"),
             initial = selectedLang
         ) { selectedLang = it })
+        secVoice.addView(segmentedRow(
+            title = "Wake sensitivity",
+            options = listOf("Strict" to "low", "Normal" to "normal", "High" to "high"),
+            initial = selectedSensitivity
+        ) { selectedSensitivity = it })
         val swWakeWord = sw("Listen for wake word: Hey Polaris" + if (wakeStatus.isNotBlank()) " ($wakeStatus)" else "", prefs.wakeWordEnabled)
-        val swWave = sw("Wave to wake: proximity wave", prefs.proximityWave)
+        val swWave = sw("Double-wave to wake voice", prefs.useProximityWave)
         val swTts = sw("Speak replies: TTS" + if (voiceStatus.isNotBlank()) " ($voiceStatus)" else "", prefs.speakReplies)
         val swBrief = sw("Morning briefing on wake", prefs.morningBriefing)
         val swFollow = sw("Follow-up listening after replies", prefs.followUp)
@@ -365,12 +372,14 @@ class SettingsDialog(
             prefs.nightLockClock = swNightLock.isChecked
             prefs.nightBlackout = swNightBlackout.isChecked
             prefs.sensorDimEnabled = swSensorDim.isChecked
+            prefs.slideshowAirSwipe = swAirSwipe.isChecked
 
             val langChanged = selectedLang != prefs.language
             val paceChanged = selectedPace != prefs.walkPace
             prefs.language = selectedLang
+            prefs.wakeSensitivity = selectedSensitivity
             prefs.wakeWordEnabled = swWakeWord.isChecked
-            prefs.proximityWave = swWave.isChecked
+            prefs.useProximityWave = swWave.isChecked
             prefs.speakReplies = swTts.isChecked
             prefs.morningBriefing = swBrief.isChecked
             prefs.followUp = swFollow.isChecked

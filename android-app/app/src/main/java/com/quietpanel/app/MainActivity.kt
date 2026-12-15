@@ -2,27 +2,34 @@ package com.quietpanel.app
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.net.Uri
-import androidx.core.app.ActivityCompat
-import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
-import com.quietpanel.app.voice.LocationHelper
-import com.quietpanel.app.voice.ProximityWave
-import com.quietpanel.app.voice.VoiceController
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
+import android.view.GestureDetector
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.webkit.WebSettings
+import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -39,16 +46,19 @@ import com.quietpanel.app.ui.ClockWeatherController
 import com.quietpanel.app.ui.ControlsDialog
 import com.quietpanel.app.ui.HealthDialog
 import com.quietpanel.app.ui.SettingsDialog
+import com.quietpanel.app.ui.SetupDialog
 import com.quietpanel.app.ui.ShoppingDialog
 import com.quietpanel.app.ui.SmartHomeDialog
 import com.quietpanel.app.ui.TimerDialog
 import com.quietpanel.app.ui.TransitBoard
-import com.quietpanel.app.ui.SetupDialog
+import com.quietpanel.app.voice.LocationHelper
+import com.quietpanel.app.voice.VoiceController
 import org.json.JSONObject
 import java.util.Calendar
 import java.util.Date
+import kotlin.math.abs
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var prefs: PanelPrefs
@@ -61,17 +71,37 @@ class MainActivity : AppCompatActivity() {
     private var currentSummary: PanelSummary? = null
     private var lastTouchMs: Long = System.currentTimeMillis()
     private var slideshowActive: Boolean = false
+    private val isSlideshowActive: Boolean get() = slideshowActive && binding.slideshowOverlay.visibility == View.VISIBLE
+    private var slideshowPaused: Boolean = false
     private var lastTelemetryMs: Long = 0L
     private var isDialogOpen: Boolean = false
     private var isVoiceRinging: Boolean = false
+    private var isResumedState: Boolean = false
 
     // v2
     private lateinit var voice: VoiceController
     private lateinit var location: LocationHelper
-    private lateinit var proximity: ProximityWave
     private var lastAnnounceId: String = ""
     private var lastLocationMs: Long = 0L
     private var permissionsAsked = false
+
+    // v2.8 proximity air-swipe + double-wave guard
+    private var proxSensorManager: SensorManager? = null
+    private var proxSensor: Sensor? = null
+    private var proxRegistered: Boolean = false
+    private var proxInitialized: Boolean = false
+    private var proxIsNear: Boolean = false
+    private var proxNearAtMs: Long = 0L
+    private var lastAirSwipeMs: Long = 0L
+    private var lastHomeWaveMs: Long = 0L
+
+    private val slideshowHudHideRunnable = Runnable { hideSlideshowHud() }
+    private val slideshowFlashHideRunnable = Runnable { fadeOutSlideshowNavFlash() }
+    private val slideshowHintHideRunnable = Runnable {
+        binding.slideshowHint.animate().alpha(0f).setDuration(400L).withEndAction {
+            binding.slideshowHint.visibility = View.GONE
+        }.start()
+    }
 
     // v2.2 departures board
     private lateinit var transit: TransitBoard
@@ -177,7 +207,7 @@ class MainActivity : AppCompatActivity() {
             domStorageEnabled = true
             cacheMode = WebSettings.LOAD_DEFAULT
         }
-        binding.slideshowTouchScrim.setOnClickListener { hideSlideshow() }
+        setupSlideshowControls()
 
         location = LocationHelper(this, prefs).apply {
             onLocationUpdated = {
@@ -204,18 +234,8 @@ class MainActivity : AppCompatActivity() {
             onShowShopping = { openShopping() }
         )
         brightnessController.setNightBlackoutEnabled(prefs.nightBlackout)
-        proximity = ProximityWave(this) {
-            lastTouchMs = System.currentTimeMillis()
-            if (brightnessController.isBlackoutActive()) {
-                brightnessController.triggerTemporaryWake(15_000L)
-                return@ProximityWave
-            }
-            if (slideshowActive) hideSlideshow()
-            if (!voice.onWave() && prefs.voiceEnabled) {
-                if (briefingDue()) { prefs.lastBriefingDay = todayKey(); voice.briefing() }
-                else voice.startListening("wave")
-            }
-        }
+        proxSensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        proxSensor = proxSensorManager?.getDefaultSensor(Sensor.TYPE_PROXIMITY)
         binding.micButton.setOnClickListener { voice.startListening("tap") }
         binding.micButton.setOnLongClickListener { showTransitManual(); true }
         binding.timerBadge.setOnClickListener { openTimers() }
@@ -254,6 +274,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        isResumedState = true
         applyImmersiveMode()
         brightnessController.start(prefs.sensorDimEnabled)
         batteryMonitor.start()
@@ -265,7 +286,7 @@ class MainActivity : AppCompatActivity() {
         mainHandler.postDelayed(driftRunnable, 900_000L)
         ensurePermissions(force = false)
         voice.onResume()
-        if (prefs.proximityWave && prefs.voiceEnabled) proximity.start()
+        syncProximitySensor()
         if (prefs.serverUrl.isNotBlank() && transitData == null && !transitFetching) {
             fetchTransitBackground()
         }
@@ -280,8 +301,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        isResumedState = false
         voice.onPause()
-        proximity.stop()
+        syncProximitySensor()
         brightnessController.stop()
         batteryMonitor.stop()
         mainHandler.removeCallbacks(tickRunnable)
@@ -492,6 +514,8 @@ class MainActivity : AppCompatActivity() {
             uiController.tickClock(Date())
             uiController.updateCycleThread()
             voice.onSettingsChanged()
+            voice.reloadSensitivity()
+            syncProximitySensor()
             ensurePermissions(force = true)
             location.refresh()
             refreshSummary()
@@ -693,6 +717,252 @@ class MainActivity : AppCompatActivity() {
         return h in 6..11 && prefs.lastBriefingDay != todayKey()
     }
 
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupSlideshowControls() {
+        binding.btnSlidePrev.setOnClickListener { v ->
+            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            slideshowPrev("‹ Previous")
+            resetSlideshowHudAutoHide()
+        }
+        binding.btnSlidePause.setOnClickListener { v ->
+            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            slideshowTogglePause()
+            resetSlideshowHudAutoHide()
+        }
+        binding.btnSlideNext.setOnClickListener { v ->
+            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            slideshowNext("Next ›")
+            resetSlideshowHudAutoHide()
+        }
+        binding.btnSlideExit.setOnClickListener { v ->
+            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            hideSlideshow()
+        }
+
+        val detector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent): Boolean = true
+
+            override fun onFling(
+                e1: MotionEvent?,
+                e2: MotionEvent,
+                velocityX: Float,
+                velocityY: Float
+            ): Boolean {
+                if (e1 == null) return false
+                val dx = e2.x - e1.x
+                val dy = e2.y - e1.y
+                val density = resources.displayMetrics.density
+
+                if (dy > 110f * density && abs(dy) > abs(dx) * 1.3f) {
+                    binding.slideshowTouchScrim.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    hideSlideshow()
+                    return true
+                }
+
+                if (abs(dx) > abs(dy) && abs(dx) > 70f * density && abs(velocityX) > 250f) {
+                    if (dx < 0f) slideshowNext("Next ›") else slideshowPrev("‹ Previous")
+                    return true
+                }
+                return false
+            }
+
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                val w = binding.slideshowTouchScrim.width.toFloat()
+                if (w > 0f && e.x in (w * 0.30f)..(w * 0.70f)) {
+                    binding.slideshowTouchScrim.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    hideSlideshow()
+                    return true
+                }
+                return false
+            }
+
+            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                val w = binding.slideshowTouchScrim.width.toFloat()
+                if (w <= 0f) {
+                    toggleSlideshowHud()
+                    return true
+                }
+                when {
+                    e.x < w * 0.30f -> slideshowPrev("‹ Previous")
+                    e.x > w * 0.70f -> slideshowNext("Next ›")
+                    else -> toggleSlideshowHud()
+                }
+                return true
+            }
+        })
+
+        binding.slideshowTouchScrim.setOnTouchListener { _, event ->
+            detector.onTouchEvent(event)
+        }
+    }
+
+    private fun dispatchSlideshowKey(key: String, code: String, keyCode: Int) {
+        val js = """
+            (function() {
+              try {
+                var opts = { key: '$key', code: '$code', keyCode: $keyCode, which: $keyCode, bubbles: true, cancelable: true };
+                document.dispatchEvent(new KeyboardEvent('keydown', opts));
+                window.dispatchEvent(new KeyboardEvent('keydown', opts));
+                document.dispatchEvent(new KeyboardEvent('keyup', opts));
+              } catch (e) {}
+            })();
+        """.trimIndent()
+        binding.slideshowWebView.evaluateJavascript(js, null)
+    }
+
+    private fun slideshowNext(label: String = "Next ›") {
+        if (!isSlideshowActive) return
+        dispatchSlideshowKey("ArrowRight", "ArrowRight", 39)
+        showSlideshowNavFlash(label, rightSide = true)
+        binding.slideshowTouchScrim.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        if (binding.slideshowHud.visibility == View.VISIBLE) resetSlideshowHudAutoHide()
+    }
+
+    private fun slideshowPrev(label: String = "‹ Previous") {
+        if (!isSlideshowActive) return
+        dispatchSlideshowKey("ArrowLeft", "ArrowLeft", 37)
+        showSlideshowNavFlash(label, rightSide = false)
+        binding.slideshowTouchScrim.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        if (binding.slideshowHud.visibility == View.VISIBLE) resetSlideshowHudAutoHide()
+    }
+
+    private fun slideshowTogglePause() {
+        slideshowPaused = !slideshowPaused
+        dispatchSlideshowKey(" ", "Space", 32)
+        binding.btnSlidePause.text = if (slideshowPaused) "Play" else "Pause"
+    }
+
+    private fun showSlideshowNavFlash(label: String, rightSide: Boolean) {
+        mainHandler.removeCallbacks(slideshowFlashHideRunnable)
+        val lp = binding.slideshowNavFlash.layoutParams as FrameLayout.LayoutParams
+        lp.gravity = Gravity.CENTER_VERTICAL or (if (rightSide) Gravity.END else Gravity.START)
+        binding.slideshowNavFlash.layoutParams = lp
+        binding.slideshowNavFlash.text = label
+        binding.slideshowNavFlash.animate().cancel()
+        binding.slideshowNavFlash.alpha = 1f
+        binding.slideshowNavFlash.visibility = View.VISIBLE
+        mainHandler.postDelayed(slideshowFlashHideRunnable, 550L)
+    }
+
+    private fun fadeOutSlideshowNavFlash() {
+        binding.slideshowNavFlash.animate().cancel()
+        binding.slideshowNavFlash.animate()
+            .alpha(0f)
+            .setDuration(250L)
+            .withEndAction { binding.slideshowNavFlash.visibility = View.GONE }
+            .start()
+    }
+
+    private fun toggleSlideshowHud() {
+        if (binding.slideshowHud.visibility == View.VISIBLE) {
+            hideSlideshowHud()
+        } else {
+            showSlideshowHud()
+        }
+    }
+
+    private fun showSlideshowHud() {
+        mainHandler.removeCallbacks(slideshowHintHideRunnable)
+        binding.slideshowHint.animate().cancel()
+        binding.slideshowHint.visibility = View.GONE
+        binding.slideshowHud.animate().cancel()
+        binding.slideshowHud.alpha = 0f
+        binding.slideshowHud.visibility = View.VISIBLE
+        binding.slideshowHud.animate().alpha(1f).setDuration(180L).start()
+        resetSlideshowHudAutoHide()
+    }
+
+    private fun resetSlideshowHudAutoHide() {
+        mainHandler.removeCallbacks(slideshowHudHideRunnable)
+        mainHandler.postDelayed(slideshowHudHideRunnable, 4500L)
+    }
+
+    private fun hideSlideshowHud() {
+        mainHandler.removeCallbacks(slideshowHudHideRunnable)
+        if (binding.slideshowHud.visibility != View.VISIBLE) return
+        binding.slideshowHud.animate().cancel()
+        binding.slideshowHud.animate()
+            .alpha(0f)
+            .setDuration(200L)
+            .withEndAction { binding.slideshowHud.visibility = View.GONE }
+            .start()
+    }
+
+    private fun syncProximitySensor() {
+        val want = isResumedState && (prefs.useProximityWave || prefs.slideshowAirSwipe) && proxSensor != null
+        if (want && !proxRegistered) {
+            proxInitialized = false
+            proxIsNear = false
+            proxNearAtMs = 0L
+            proxSensorManager?.registerListener(this, proxSensor, SensorManager.SENSOR_DELAY_NORMAL)
+            proxRegistered = true
+        } else if (!want && proxRegistered) {
+            proxSensorManager?.unregisterListener(this)
+            proxRegistered = false
+            proxInitialized = false
+        }
+    }
+
+    override fun onSensorChanged(event: SensorEvent?) {
+        val sensor = event?.sensor ?: return
+        if (sensor.type != Sensor.TYPE_PROXIMITY || event.values.isEmpty()) return
+        val value = event.values[0]
+        val isNear = value < minOf(sensor.maximumRange, 3.0f)
+        val now = SystemClock.elapsedRealtime()
+
+        if (!proxInitialized) {
+            proxInitialized = true
+            proxIsNear = isNear
+            return
+        }
+
+        if (isNear == proxIsNear) return
+        proxIsNear = isNear
+
+        if (isNear) {
+            proxNearAtMs = now
+            return
+        }
+
+        val pulseMs = now - proxNearAtMs
+        if (pulseMs < 40L || pulseMs > 700L) return
+
+        if (isSlideshowActive) {
+            if (prefs.slideshowAirSwipe && (now - lastAirSwipeMs >= 1200L)) {
+                lastAirSwipeMs = now
+                mainHandler.post { slideshowNext(label = "Air Swipe ›") }
+            }
+            return
+        }
+
+        if (prefs.useProximityWave && !isDialogOpen) {
+            if (lastHomeWaveMs > 0L && (now - lastHomeWaveMs) in 120L..1200L) {
+                lastHomeWaveMs = 0L
+                mainHandler.post { onProximityDoubleWaveWake() }
+            } else {
+                lastHomeWaveMs = now
+            }
+        }
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+
+    private fun onProximityDoubleWaveWake() {
+        lastTouchMs = System.currentTimeMillis()
+        if (brightnessController.isBlackoutActive()) {
+            brightnessController.triggerTemporaryWake(15_000L)
+            return
+        }
+        if (!voice.onWave() && prefs.voiceEnabled) {
+            if (briefingDue()) {
+                prefs.lastBriefingDay = todayKey()
+                voice.briefing()
+            } else {
+                voice.startListening("Wave wake")
+            }
+        }
+    }
+
     private fun showSlideshow(): Boolean {
         val base = currentSummary?.frameUrl.orEmpty()
         if (base.isBlank()) return false
@@ -703,24 +973,41 @@ class MainActivity : AppCompatActivity() {
         if (binding.slideshowWebView.url != url) {
             binding.slideshowWebView.loadUrl(url)
         }
+        slideshowPaused = false
+        binding.btnSlidePause.text = "Pause"
+        binding.slideshowHud.visibility = View.GONE
+        binding.slideshowNavFlash.visibility = View.GONE
         binding.slideshowOverlay.animate().cancel()
         binding.slideshowOverlay.alpha = 0f
         binding.slideshowOverlay.visibility = View.VISIBLE
         binding.slideshowOverlay.animate().alpha(1f).setDuration(350L).start()
         slideshowActive = true
+        syncProximitySensor()
+        mainHandler.removeCallbacks(slideshowHintHideRunnable)
+        binding.slideshowHint.animate().cancel()
+        binding.slideshowHint.visibility = View.VISIBLE
         binding.slideshowHint.alpha = 1f
-        mainHandler.postDelayed({
-            binding.slideshowHint.animate().alpha(0f).setDuration(400L).start()
-        }, 2400L)
+        mainHandler.postDelayed(slideshowHintHideRunnable, 2600L)
         return true
     }
 
     private fun hideSlideshow() {
+        slideshowPaused = false
+        binding.btnSlidePause.text = "Pause"
+        mainHandler.removeCallbacks(slideshowHudHideRunnable)
+        mainHandler.removeCallbacks(slideshowFlashHideRunnable)
+        mainHandler.removeCallbacks(slideshowHintHideRunnable)
+        binding.slideshowHud.animate().cancel()
+        binding.slideshowNavFlash.animate().cancel()
+        binding.slideshowHint.animate().cancel()
+        binding.slideshowHud.visibility = View.GONE
+        binding.slideshowNavFlash.visibility = View.GONE
         binding.slideshowOverlay.visibility = View.GONE
         slideshowActive = false
         lastTouchMs = System.currentTimeMillis()
         binding.slideshowWebView.loadUrl("about:blank")
         binding.slideshowWebView.onPause()
+        syncProximitySensor()
     }
 
     private fun syncWakeOverride() {

@@ -48,7 +48,13 @@ class VoiceController(
     /** true while a phone / VoIP call uses the audio (then the panel never listens) */
     private val inCall: Boolean get() = try { audio.mode == AudioManager.MODE_IN_CALL || audio.mode == AudioManager.MODE_IN_COMMUNICATION || audio.mode == AudioManager.MODE_RINGTONE } catch (_: Exception) { false }
     private var wasInCall = false
-    private val vosk = VoskEngine(activity, { prefs.wakeThreshold }, { prefs.wakeNeedsLead }, { main.post { onWakeWord() } }, { w -> main.post { onCommandWord(w) } })
+    private val vosk = VoskEngine(
+        context = activity,
+        sensitivityProvider = { prefs.wakeSensitivity },
+        minConf = { prefs.wakeThreshold },
+        onWake = { main.post { onWakeWord() } },
+        onCommand = { w -> main.post { onCommandWord(w) } }
+    )
     private val local = LocalSpeech(activity) { prefs.language }
     private var localSttBroken = false
     private val useLocalStt: Boolean get() = prefs.profile == "local" && !localSttBroken && local.sttAvailable
@@ -63,6 +69,7 @@ class VoiceController(
 
     private fun updateState(next: State) {
         state = next
+        vosk.setRinging(next == State.RINGING)
         binding.voiceHalo.setMode(
             when (next) {
                 State.LISTENING -> VoiceHaloView.Mode.LISTENING
@@ -107,7 +114,14 @@ class VoiceController(
         localSttBroken = false
         local.syncLanguage()
         if (prefs.profile == "local") local.initTts()
+        vosk.reloadSensitivity()
         updateMicButton()
+        vosk.stop()
+        syncWake()
+    }
+
+    fun reloadSensitivity() {
+        vosk.reloadSensitivity()
         vosk.stop()
         syncWake()
     }
@@ -199,7 +213,7 @@ class VoiceController(
         tick()
     }
 
-    /** source: "tap", "wave", "wake" or "followup" */
+    /** source: "tap", "wave", "Wave wake", "wake", "Hey Polaris", or "followup" */
     fun startListening(source: String) {
         if (!prefs.voiceEnabled || prefs.serverUrl.isBlank()) return
         if (!hasMicPermission()) { onNeedPermission(); return }
@@ -209,11 +223,23 @@ class VoiceController(
         if (state == State.SPEAKING) stopVoiceOut()
         vosk.stop()
         onActivity()
-        val followUp = source == "followup"
+        val followUp = source.equals("followup", true)
         if (!followUp) binding.micButton.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-        if (source == "wake") chirp()
+        if (source.equals("wake", true) || source.equals("Hey Polaris", true)) chirp()
         updateState(State.LISTENING)
-        showCard(if (followUp) "Listening… (follow-up)" else "Listening…", if (source == "wake") "Go ahead" else if (followUp) "" else "Speak now", "")
+        val attribution = when {
+            followUp -> "Follow-up"
+            source.equals("wake", true) || source.equals("Hey Polaris", true) -> "Hey Polaris"
+            source.equals("wave", true) || source.equals("Wave wake", true) -> "Wave"
+            source.equals("tap", true) -> "Tap"
+            else -> source.ifBlank { "Tap" }
+        }
+        val subtitle = when {
+            followUp -> ""
+            attribution == "Hey Polaris" || attribution == "Wave" -> "Go ahead"
+            else -> "Speak now"
+        }
+        showCard("Listening · $attribution", subtitle, "")
         main.postDelayed({
             if (state != State.LISTENING) return@postDelayed
             if (useLocalStt) {
@@ -254,6 +280,7 @@ class VoiceController(
         binding.voiceDot.scaleX = 1f; binding.voiceDot.scaleY = 1f
         if (state != State.LISTENING) return
         if (text == null) {
+            vosk.suppressWakeFor(1200L)
             updateState(State.IDLE)
             if (fatal) {
                 // local recognition does not work on this phone (no offline pack / no engine): use Polaris from now on
@@ -292,6 +319,7 @@ class VoiceController(
 
     /** Stop any spoken output (server audio or on-device voice). */
     private fun stopVoiceOut() {
+        vosk.suppressWakeFor(1200L)
         player.stop()
         local.stopSpeaking()
     }
@@ -299,6 +327,7 @@ class VoiceController(
     private fun onRecorded(wav: ByteArray?, err: String?, followUp: Boolean) {
         binding.voiceDot.scaleX = 1f; binding.voiceDot.scaleY = 1f
         if (wav == null) {
+            vosk.suppressWakeFor(1200L)
             updateState(State.IDLE)
             if (err != null && !followUp) showCard("Voice", err, "", hideAfterMs = 2500) else hideNow()
             syncWake()
@@ -362,6 +391,7 @@ class VoiceController(
                 sayLocal(localReply, 6000)
                 return
             }
+            vosk.suppressWakeFor(1200L)
             updateState(State.IDLE)
             showCard("Voice offline", res.error, "", hideAfterMs = 4000)
             syncWake()
@@ -369,6 +399,7 @@ class VoiceController(
         }
         lastHeardLocal = ""
         if (res.heard.isBlank()) {
+            vosk.suppressWakeFor(1200L)
             updateState(State.IDLE)
             showCard("Voice", "Didn't catch that", "", hideAfterMs = 2500)
             syncWake()
@@ -435,11 +466,14 @@ class VoiceController(
 
     private fun speakLocal(text: String, holdMs: Long, then: () -> Unit = {}) {
         if (!prefs.speakReplies || text.isBlank()) {
+            vosk.suppressWakeFor(1200L)
             updateState(State.IDLE); scheduleHide(holdMs); then(); if (state == State.IDLE) syncWake(); return
         }
+        vosk.suppressWakeFor(1200L)
         updateState(State.SPEAKING)
         syncWake()
         val ok = local.speak(text) {
+            vosk.suppressWakeFor(1200L)
             if (state == State.SPEAKING) {
                 updateState(State.IDLE)
                 scheduleHide(holdMs.coerceAtMost(8000L))
@@ -447,7 +481,10 @@ class VoiceController(
             }
             if (state == State.IDLE) syncWake()
         }
-        if (!ok) { updateState(State.IDLE); scheduleHide(holdMs); then(); if (state == State.IDLE) syncWake() }
+        if (!ok) {
+            vosk.suppressWakeFor(1200L)
+            updateState(State.IDLE); scheduleHide(holdMs); then(); if (state == State.IDLE) syncWake()
+        }
     }
 
     fun playAnnouncement(a: Announcement) {
@@ -459,24 +496,29 @@ class VoiceController(
 
     private fun speak(audioUrl: String?, holdMs: Long, then: () -> Unit = {}) {
         if (audioUrl == null || !prefs.speakReplies) {
+            vosk.suppressWakeFor(1200L)
             updateState(State.IDLE)
             scheduleHide(holdMs)
             then()
             if (state == State.IDLE) syncWake()
             return
         }
+        vosk.suppressWakeFor(1200L)
         updateState(State.SPEAKING)
-        syncWake() // keyword spotter stays on for barge-in ("Polaris" / "stop")
+        syncWake() // keyword spotter stays on for barge-in ("hey polaris" / "ok polaris" / "hallo polaris")
         repository.downloadAudioAsync(audioUrl) { file ->
             main.post {
                 if (file == null || state != State.SPEAKING) {
+                    vosk.suppressWakeFor(1200L)
                     if (state == State.SPEAKING) updateState(State.IDLE)
                     scheduleHide(holdMs); then()
                     if (state == State.IDLE) syncWake()
                     return@post
                 }
+                vosk.suppressWakeFor(1200L)
                 player.play(file) {
                     main.post {
+                        vosk.suppressWakeFor(1200L)
                         if (state == State.SPEAKING) {
                             updateState(State.IDLE)
                             scheduleHide(holdMs.coerceAtMost(8000L))
@@ -555,6 +597,7 @@ class VoiceController(
 
     private fun stopRinging(silent: Boolean = false) {
         main.removeCallbacks(ringStep)
+        vosk.suppressWakeFor(1200L)
         stopVoiceOut()
         try { tone?.stopTone(); tone?.release() } catch (_: Exception) {}
         tone = null
@@ -570,6 +613,7 @@ class VoiceController(
         val items = ringing.filter { it.kind != TimeKeeper.Kind.REMINDER }.toList()
         items.forEach { keeper.snooze(it) }
         stopRinging(silent = true)
+        vosk.suppressWakeFor(1200L)
         showCard("Snoozed", "", "9 more minutes.", hideAfterMs = 2500)
         syncWake()
         tick()

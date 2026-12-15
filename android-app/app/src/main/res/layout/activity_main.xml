@@ -257,6 +257,97 @@
             android:background="@android:color/transparent" />
 
         <TextView
+            android:id="@+id/slideshowNavFlash"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_vertical|end"
+            android:layout_marginStart="24dp"
+            android:layout_marginEnd="24dp"
+            android:background="@drawable/bg_slide_flash"
+            android:clickable="false"
+            android:elevation="8dp"
+            android:focusable="false"
+            android:fontFamily="sans-serif-medium"
+            android:paddingStart="16dp"
+            android:paddingTop="8dp"
+            android:paddingEnd="16dp"
+            android:paddingBottom="8dp"
+            android:textColor="@color/fg_primary"
+            android:textSize="13.5sp"
+            android:visibility="gone" />
+
+        <LinearLayout
+            android:id="@+id/slideshowHud"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|center_horizontal"
+            android:layout_marginBottom="28dp"
+            android:background="@drawable/bg_slide_hud"
+            android:clickable="true"
+            android:elevation="8dp"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:padding="6dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/btnSlidePrev"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_pill"
+                android:fontFamily="sans-serif-medium"
+                android:gravity="center"
+                android:paddingStart="14dp"
+                android:paddingEnd="14dp"
+                android:text="‹ Prev"
+                android:textColor="@color/fg_primary"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/btnSlidePause"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_pill"
+                android:fontFamily="sans-serif-medium"
+                android:gravity="center"
+                android:paddingStart="14dp"
+                android:paddingEnd="14dp"
+                android:text="Pause"
+                android:textColor="@color/fg_primary"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/btnSlideNext"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_pill"
+                android:fontFamily="sans-serif-medium"
+                android:gravity="center"
+                android:paddingStart="14dp"
+                android:paddingEnd="14dp"
+                android:text="Next ›"
+                android:textColor="@color/fg_primary"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/btnSlideExit"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:background="@drawable/bg_badge_err"
+                android:fontFamily="sans-serif-medium"
+                android:gravity="center"
+                android:paddingStart="14dp"
+                android:paddingEnd="14dp"
+                android:text="✕ Home"
+                android:textColor="@color/danger_text"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <TextView
             android:id="@+id/slideshowHint"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
@@ -267,9 +358,9 @@
             android:paddingTop="7dp"
             android:paddingEnd="16dp"
             android:paddingBottom="7dp"
-            android:text="@string/tap_to_return"
+            android:text="Tap edges to skip · Center for controls · Swipe down to exit"
             android:textColor="@color/fg_soft"
-            android:textSize="13sp" />
+            android:textSize="12.5sp" />
     </FrameLayout>
 
     <!-- Voice / announcement / ringing card -->
