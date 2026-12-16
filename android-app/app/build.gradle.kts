@@ -11,8 +11,8 @@ android {
         applicationId = "com.quietpanel.app"
         minSdk = 21
         targetSdk = 34
-        versionCode = 11
-        versionName = "2.8.0"
+        versionCode = 12
+        versionName = "2.9.0"
     }
 
     // Fixed debug key in the repo so every CI build can update the installed app (no uninstall needed)

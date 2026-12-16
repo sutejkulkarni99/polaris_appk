@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Calendar
 
 class PanelPrefs(context: Context) {
     private val prefs: SharedPreferences =
@@ -128,14 +129,6 @@ class PanelPrefs(context: Context) {
     var wakeNeedsLead: Boolean
         get() = prefs.getBoolean("wake_needs_lead", true)
         set(v) = prefs.edit().putBoolean("wake_needs_lead", v).apply()
-
-    var proximityWave: Boolean
-        get() = prefs.getBoolean("proximity_wave", true)
-        set(v) = prefs.edit().putBoolean("proximity_wave", v).apply()
-
-    var useProximityWave: Boolean
-        get() = proximityWave
-        set(v) { proximityWave = v }
 
     var speakReplies: Boolean
         get() = prefs.getBoolean("speak_replies", true)
@@ -275,11 +268,7 @@ class PanelPrefs(context: Context) {
         get() = prefs.getString("cached_geo_lon", "") ?: ""
         set(v) = prefs.edit().putString("cached_geo_lon", v).apply()
 
-    // ---- v2.8: slideshow air-swipe & strict wake sensitivity ----
-    var slideshowAirSwipe: Boolean
-        get() = prefs.getBoolean("slideshow_air_swipe", true)
-        set(v) = prefs.edit().putBoolean("slideshow_air_swipe", v).apply()
-
+    // ---- v2.8: strict wake sensitivity ----
     var wakeSensitivity: String
         get() = when (prefs.getString("wake_sensitivity", "low")?.trim()?.lowercase()) {
             "normal" -> "normal"
@@ -294,4 +283,25 @@ class PanelPrefs(context: Context) {
             }
             prefs.edit().putString("wake_sensitivity", normalized).apply()
         }
+
+    // ---- v2.9: deep sleep window & voice sleep mute ----
+    var sleepStartMin: Int
+        get() = prefs.getInt("sleep_start_min", 1380).coerceIn(0, 1439)
+        set(v) = prefs.edit().putInt("sleep_start_min", (v.coerceIn(0, 1439) / 30) * 30).apply()
+
+    var sleepEndMin: Int
+        get() = prefs.getInt("sleep_end_min", 420).coerceIn(0, 1439)
+        set(v) = prefs.edit().putInt("sleep_end_min", (v.coerceIn(0, 1439) / 30) * 30).apply()
+
+    var voiceMuteInSleep: Boolean
+        get() = prefs.getBoolean("voice_mute_sleep", true)
+        set(v) = prefs.edit().putBoolean("voice_mute_sleep", v).apply()
+
+    fun isInSleepWindow(cal: Calendar = Calendar.getInstance()): Boolean {
+        val m = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        val s = sleepStartMin
+        val e = sleepEndMin
+        if (s == e) return false
+        return if (s < e) m >= s && m < e else m >= s || m < e
+    }
 }

@@ -5,6 +5,7 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.Html
@@ -36,7 +37,6 @@ import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.random.Random
 
 class ClockWeatherController(
     private val context: Context,
@@ -62,8 +62,20 @@ class ClockWeatherController(
     private var lastSummary: PanelSummary? = null
     private var lastTransitData: JSONObject? = null
     private var isNightMode: Boolean = false
+    private var isSleepMode: Boolean = false
     private var lastLayoutKey: String = ""
     private var manualDeckHoldUntilMs: Long = 0L
+    private var oledStep: Int = 0
+    private val oledOrbit = arrayOf(
+        1f to 0f,
+        0.7f to 0.7f,
+        0f to 1f,
+        -0.7f to 0.7f,
+        -1f to 0f,
+        -0.7f to -0.7f,
+        0f to -1f,
+        0.7f to -0.7f
+    )
 
     private var quickStructureKey: String = ""
     private var quickTimerCountdownTv: TextView? = null
@@ -77,7 +89,7 @@ class ClockWeatherController(
     private val hmFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
 
     private val showPureClock: Boolean
-        get() = prefs.pureClockMode || (isNightMode && prefs.nightLockClock)
+        get() = prefs.pureClockMode || (isSleepMode && prefs.nightLockClock)
 
     init {
         val inflater = LayoutInflater.from(context)
@@ -154,6 +166,7 @@ class ClockWeatherController(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.MATCH_PARENT
             )
+            clockView.clockTime.typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
             val clockSp = if (!portrait) {
                 min(hDp * 0.52f, wDp * 0.26f).coerceIn(72f, 240f)
             } else {
@@ -231,11 +244,43 @@ class ClockWeatherController(
             }
             wxView.wxNoteText.setTextSize(TypedValue.COMPLEX_UNIT_SP, (deckW * 0.029f).coerceIn(11.5f, 15f))
             wxView.wxSunText.setTextSize(TypedValue.COMPLEX_UNIT_SP, (deckW * 0.026f).coerceIn(10.5f, 14f))
+            binding.clockInclude.clockRoot.post { fitSplitClock() }
         }
 
         val now = Date()
         updateClockSub(now)
         updateClockEvent(now)
+    }
+
+    private fun fitSplitClock() {
+        if (showPureClock) return
+        val root = binding.clockInclude.clockRoot
+        val clockTv = binding.clockInclude.clockTime
+        val secTv = binding.clockInclude.clockSec
+        val availW = root.width - root.paddingLeft - root.paddingRight
+        val availH = root.height - root.paddingTop - root.paddingBottom
+        if (availW <= 0 || availH <= 0) return
+
+        val density = context.resources.displayMetrics.density
+        val scaledDensity = context.resources.displayMetrics.scaledDensity
+        val showSec = prefs.showSeconds
+        val gapPx = if (showSec) 8f * density else 0f
+
+        val testPx = 100f
+        val timePaint = Paint(clockTv.paint).apply { textSize = testPx }
+        val timeW = timePaint.measureText("88:88")
+        val secW = if (showSec) {
+            Paint(secTv.paint).apply { textSize = testPx * 0.21f }.measureText("88")
+        } else 0f
+
+        val maxW = (availW - gapPx - 4f * density).coerceAtLeast(40f * density)
+        val sizeByW = (testPx * (maxW / (timeW + secW))) / scaledDensity
+        val maxH = (availH * 0.58f).coerceAtLeast(48f * density)
+        val sizeByH = maxH / scaledDensity
+        val targetSp = min(sizeByW, sizeByH).coerceIn(54f, 180f)
+
+        clockTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, targetSp)
+        secTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, (targetSp * 0.21f).coerceIn(14f, 36f))
     }
 
     private fun arrangeHourlyRows(twoRows: Boolean, slotIconDp: Float, slotTempSp: Float, slotTimeSp: Float) {
@@ -967,8 +1012,9 @@ class ClockWeatherController(
         }
     }
 
-    fun applyNightVisuals(night: Boolean, visualDimAlpha: Float, blackout: Boolean = false) {
-        val nightChanged = isNightMode != night
+    fun applyNightVisuals(night: Boolean, visualDimAlpha: Float, blackout: Boolean = false, sleep: Boolean = false) {
+        val sleepChanged = isSleepMode != sleep
+        isSleepMode = sleep
         isNightMode = night
         binding.rootContainer.setBackgroundColor(
             ContextCompat.getColor(context, if (night) R.color.bg_night else R.color.bg_day)
@@ -1007,7 +1053,7 @@ class ClockWeatherController(
             binding.clockInclude.clockEvent.alpha = if (night) 0.45f else 0.92f
         }
 
-        if (nightChanged && prefs.nightLockClock) {
+        if (sleepChanged && prefs.nightLockClock) {
             lastLayoutKey = ""
             applyResponsiveSizing(binding.rootContainer.width, binding.rootContainer.height)
             updateClockSub(Date())
@@ -1020,8 +1066,10 @@ class ClockWeatherController(
 
     fun performOledNudge() {
         val density = context.resources.displayMetrics.density
-        val dx = (Random.nextFloat() - 0.5f) * 6f * density
-        val dy = (Random.nextFloat() - 0.5f) * 4f * density
+        val (ux, uy) = oledOrbit[oledStep % oledOrbit.size]
+        oledStep++
+        val dx = ux * 10f * density
+        val dy = uy * 8f * density
         binding.driftContainer.animate()
             .translationX(dx)
             .translationY(dy)

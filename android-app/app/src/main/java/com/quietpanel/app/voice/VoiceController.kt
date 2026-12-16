@@ -21,9 +21,9 @@ import java.util.Locale
 
 /**
  * Voice flow (v2.2):
- *   ["Polaris" (Vosk, on device) | mic tap | hand wave] -> record -> Polaris /api/panel/voice
+ *   ["Polaris" (Vosk, on device) | mic tap] -> record -> Polaris /api/panel/voice
  *   -> run device actions (timers, alarms, reminders, show departures) -> show + speak reply -> optional follow-up.
- * Timers/alarms/reminders run here (TimeKeeper) and ring until stopped by tap, wave or saying "stop" / "snooze".
+ * Timers/alarms/reminders run here (TimeKeeper) and ring until stopped by tap or saying "stop" / "snooze".
  * Saying "Polaris" while a reply is playing interrupts it (barge-in).
  */
 class VoiceController(
@@ -63,6 +63,7 @@ class VoiceController(
     private var resumed = false
     private var nightMode = false
     private var blackoutMode = false
+    private var lastSleepMute: Boolean? = null
 
     var state: State = State.IDLE
         private set
@@ -111,6 +112,12 @@ class VoiceController(
     }
 
     fun onSettingsChanged() {
+        if (!prefs.voiceEnabled && state == State.LISTENING) {
+            recorder.cancel()
+            local.cancelListen()
+            updateState(State.IDLE)
+            hideNow()
+        }
         localSttBroken = false
         local.syncLanguage()
         if (prefs.profile == "local") local.initTts()
@@ -147,6 +154,7 @@ class VoiceController(
     private fun syncWake() {
         val want = resumed && !inCall && prefs.voiceEnabled && hasMicPermission() && VoskEngine.modelBundled(activity) &&
             (prefs.wakeWordEnabled || state == State.RINGING) &&
+            !(prefs.voiceMuteInSleep && prefs.isInSleepWindow() && state != State.RINGING) &&
             state != State.LISTENING
         if (want) vosk.start() else vosk.stop()
         main.postDelayed({ updateMicButton() }, 500)
@@ -154,6 +162,11 @@ class VoiceController(
 
     // ---------------- 1 s tick from MainActivity ----------------
     fun tick() {
+        val sm = prefs.voiceMuteInSleep && prefs.isInSleepWindow()
+        if (sm != lastSleepMute) {
+            lastSleepMute = sm
+            syncWake()
+        }
         val call = inCall
         if (call != wasInCall) {
             wasInCall = call
@@ -181,15 +194,6 @@ class VoiceController(
             State.RINGING -> if (w == "snooze") snoozeRinging() else stopRinging()
             State.SPEAKING -> {} // only "Polaris" interrupts speech (its own voice could say "stop")
             else -> {}
-        }
-    }
-
-    /** Hand wave: stops ringing / speech first, otherwise listens. Returns true if it was consumed. */
-    fun onWave(): Boolean {
-        when (state) {
-            State.RINGING -> { stopRinging(); return true }
-            State.SPEAKING -> { stopVoiceOut(); updateState(State.IDLE); scheduleHide(1500); syncWake(); return true }
-            else -> return false
         }
     }
 

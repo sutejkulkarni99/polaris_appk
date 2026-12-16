@@ -37,7 +37,7 @@ class VoskEngine(
     private data class SensitivityProfile(
         val minRms: Double,
         val snrFactor: Double,
-        val requireFinalOrDoublePartial: Boolean,
+        val minWordConf: Double,
         val wakeCooldownMs: Long
     )
 
@@ -48,8 +48,10 @@ class VoskEngine(
         private const val PEAK_WINDOW_MS = 1200L
         private const val RING_SIZE = 32
 
-        private const val GRAMMAR_WAKE = """["hey polaris", "ok polaris", "hallo polaris", "[unk]"]"""
-        private const val GRAMMAR_RING = """["hey polaris", "ok polaris", "hallo polaris", "stop", "cancel", "snooze", "[unk]"]"""
+        private const val GRAMMAR_WAKE =
+            """["hey polaris", "ok polaris", "hallo polaris", "polaris", "hey", "hello", "okay", "ok", "hallo", "yes", "no", "please", "thanks", "thank you", "sorry", "good", "morning", "night", "what", "time", "weather", "timer", "alarm", "[unk]"]"""
+        private const val GRAMMAR_RING =
+            """["hey polaris", "ok polaris", "hallo polaris", "stop", "cancel", "snooze", "polaris", "hey", "hello", "okay", "ok", "hallo", "yes", "no", "please", "thanks", "thank you", "sorry", "good", "morning", "night", "what", "time", "weather", "timer", "alarm", "[unk]"]"""
 
         private val WAKE_PHRASES = setOf("hey polaris", "ok polaris", "hallo polaris")
         private val RING_COMMANDS = setOf("stop", "cancel", "snooze")
@@ -82,9 +84,6 @@ class VoskEngine(
     @Volatile var lastHeard: String = ""
         private set
 
-    @Volatile private var firstPartialPhrase: String = ""
-    @Volatile private var firstPartialAtMs: Long = 0L
-
     val isRunning: Boolean get() = running
     val isReady: Boolean get() = model != null
     val status: String
@@ -99,14 +98,10 @@ class VoskEngine(
     fun suppressWakeFor(durationMs: Long = 1200L) {
         val until = SystemClock.elapsedRealtime() + durationMs
         if (until > suppressWakeUntilMs) suppressWakeUntilMs = until
-        firstPartialPhrase = ""
-        firstPartialAtMs = 0L
         pendingReset = true
     }
 
     fun reloadSensitivity() {
-        firstPartialPhrase = ""
-        firstPartialAtMs = 0L
         pendingReset = true
     }
 
@@ -198,8 +193,6 @@ class VoskEngine(
 
         lastError = null
         running = true
-        firstPartialPhrase = ""
-        firstPartialAtMs = 0L
         pendingReset = false
 
         val t = Thread({
@@ -264,31 +257,13 @@ class VoskEngine(
                                 continue
                             }
                         }
-                        val wakePhrase = extractExactWakePhrase(resJson, isPartial = false)
-                        if (wakePhrase != null && tryAcceptWake(now, peakRmsLast1200Ms, noiseFloorRms, isPartial = false, phrase = wakePhrase)) {
+                        val wakePhrase = extractExactWakePhrase(resJson)
+                        if (wakePhrase != null && tryAcceptWake(now, peakRmsLast1200Ms, noiseFloorRms)) {
                             try {
                                 rec.reset()
                             } catch (_: Exception) {
                             }
                             main.post { onWake() }
-                        } else {
-                            firstPartialPhrase = ""
-                            firstPartialAtMs = 0L
-                        }
-                    } else {
-                        val partialJson = rec.partialResult
-                        val partialPhrase = extractExactWakePhrase(partialJson, isPartial = true)
-                        if (partialPhrase != null) {
-                            if (tryAcceptWake(now, peakRmsLast1200Ms, noiseFloorRms, isPartial = true, phrase = partialPhrase)) {
-                                try {
-                                    rec.reset()
-                                } catch (_: Exception) {
-                                }
-                                main.post { onWake() }
-                            }
-                        } else {
-                            firstPartialPhrase = ""
-                            firstPartialAtMs = 0L
                         }
                     }
                 }
@@ -327,19 +302,19 @@ class VoskEngine(
         "high" -> SensitivityProfile(
             minRms = 350.0,
             snrFactor = 1.6,
-            requireFinalOrDoublePartial = false,
+            minWordConf = 0.65,
             wakeCooldownMs = 1800L
         )
         "normal" -> SensitivityProfile(
             minRms = 600.0,
             snrFactor = 2.0,
-            requireFinalOrDoublePartial = false,
+            minWordConf = 0.75,
             wakeCooldownMs = 2500L
         )
         else -> SensitivityProfile(
             minRms = 900.0,
             snrFactor = 2.6,
-            requireFinalOrDoublePartial = true,
+            minWordConf = 0.85,
             wakeCooldownMs = 3500L
         )
     }
@@ -347,9 +322,7 @@ class VoskEngine(
     private fun tryAcceptWake(
         now: Long,
         peakRms: Double,
-        noiseFloorRms: Double,
-        isPartial: Boolean,
-        phrase: String
+        noiseFloorRms: Double
     ): Boolean {
         val profile = profileFor(sensitivityProvider())
         if (now < suppressWakeUntilMs) return false
@@ -358,58 +331,49 @@ class VoskEngine(
         val gateRms = maxOf(profile.minRms, noiseFloorRms * profile.snrFactor)
         if (peakRms < gateRms) return false
 
-        if (profile.requireFinalOrDoublePartial && isPartial) {
-            if (firstPartialPhrase != phrase || now - firstPartialAtMs > 1800L) {
-                firstPartialPhrase = phrase
-                firstPartialAtMs = now
-                return false
-            }
-            if (now - firstPartialAtMs < 150L) {
-                return false
-            }
-        }
-
         lastWakeTriggerMs = now
-        firstPartialPhrase = ""
-        firstPartialAtMs = 0L
         return true
     }
 
-    private fun extractExactWakePhrase(json: String?, isPartial: Boolean): String? {
+    private fun extractExactWakePhrase(json: String?): String? {
         if (json.isNullOrBlank()) return null
         val o = try {
             JSONObject(json)
         } catch (_: Exception) {
             return null
         }
-        val raw = o.optString(if (isPartial) "partial" else "text", "")
+        val raw = o.optString("text", "")
             .trim()
             .lowercase(Locale.US)
             .replace(WHITESPACE_RX, " ")
         if (raw.isEmpty() || raw == "[unk]") return null
-        if (!isPartial) lastHeard = raw
+        lastHeard = raw
 
         val tokens = raw.split(' ')
         if (tokens.size != 2 || tokens.any { it == "[unk]" }) return null
         if (raw !in WAKE_PHRASES) return null
 
-        if (!isPartial) {
-            val arr = o.optJSONArray("result")
-            if (arr != null && arr.length() > 0) {
-                var t0 = -1.0
-                var t1 = -1.0
-                val confFloor = minConf().toDouble().coerceIn(0.2, 0.9)
-                for (i in 0 until arr.length()) {
-                    val w = arr.optJSONObject(i) ?: continue
-                    val word = w.optString("word", "").trim().lowercase(Locale.US)
-                    if (word == "[unk]") return null
-                    if (w.has("conf") && w.optDouble("conf", 1.0) < confFloor) return null
-                    if (t0 < 0) t0 = w.optDouble("start", 0.0)
-                    t1 = w.optDouble("end", 0.0)
-                }
-                if (t0 >= 0 && t1 - t0 > 1.8) return null
-            }
-        }
+        val arr = o.optJSONArray("result") ?: return null
+        if (arr.length() != 2) return null
+
+        val floor = max(minConf().toDouble(), profileFor(sensitivityProvider()).minWordConf).coerceAtMost(0.95)
+        val w0 = arr.optJSONObject(0) ?: return null
+        val w1 = arr.optJSONObject(1) ?: return null
+        val word0 = w0.optString("word", "").trim().lowercase(Locale.US)
+        val word1 = w1.optString("word", "").trim().lowercase(Locale.US)
+        if (word0 == "[unk]" || word1 == "[unk]") return null
+        if (word0 != tokens[0] || word1 != tokens[1]) return null
+        if (w0.optDouble("conf", 0.0) < floor) return null
+        if (w1.optDouble("conf", 0.0) < floor) return null
+
+        val t0 = w0.optDouble("start", -1.0)
+        val w1Start = w1.optDouble("start", -1.0)
+        val t1 = w1.optDouble("end", -1.0)
+        if (t0 < 0.0 || w1Start < 0.0 || t1 < 0.0) return null
+        if (t1 - w1Start < 0.28) return null
+        val span = t1 - t0
+        if (span < 0.40 || span > 1.60) return null
+
         return raw
     }
 

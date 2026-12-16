@@ -21,6 +21,7 @@ import com.quietpanel.app.R
 import com.quietpanel.app.data.PanelPrefs
 import com.quietpanel.app.data.PanelRepository
 import org.json.JSONObject
+import java.util.Locale
 
 class SettingsDialog(
     private val context: Context,
@@ -192,6 +193,9 @@ class SettingsDialog(
         // ---- 1. Display & Cycling ----
         var clockHoldSec = prefs.clockDurSec
         var weatherHoldSec = prefs.wxDurSec
+        var sleepStart = prefs.sleepStartMin
+        var sleepEnd = prefs.sleepEndMin
+        fun hm(m: Int) = String.format(Locale.US, "%02d:%02d", m / 60, m % 60)
         sheet.container.addView(PanelSheet.sectionTitle(context, "Display & Cycling", topDp = 4))
         val secDisplay = bentoCard()
         secDisplay.addView(stepperRow({ "Clock hold: ${clockHoldSec}s" }) { dir ->
@@ -203,11 +207,18 @@ class SettingsDialog(
             weatherHoldSec = (weatherHoldSec + delta).coerceIn(5, 180)
         })
         val swShowSec = sw("Show seconds", prefs.showSeconds)
-        val swNightLock = sw("Night clock lock: lock clock screen at night", prefs.nightLockClock)
-        val swNightBlackout = sw("Night blackout: pure black screen at night", prefs.nightBlackout)
+        val swNightLock = sw("Night clock lock: clock screen during deep sleep", prefs.nightLockClock)
+        val swNightBlackout = sw("Night blackout: black screen during deep sleep", prefs.nightBlackout)
         val swSensorDim = sw("Sensor auto-dim: auto brightness", prefs.sensorDimEnabled)
-        val swAirSwipe = sw("Slideshow air-swipe (wave for next photo)", prefs.slideshowAirSwipe)
-        listOf(swShowSec, swNightLock, swNightBlackout, swSensorDim, swAirSwipe).forEach { secDisplay.addView(it) }
+        listOf(swShowSec, swNightLock, swNightBlackout, swSensorDim).forEach { secDisplay.addView(it) }
+        secDisplay.addView(stepperRow({
+            "Deep sleep starts: ${hm(sleepStart)}" + if (sleepStart == sleepEnd) " (off)" else ""
+        }) { dir ->
+            sleepStart = (sleepStart + dir * 30 + 1440) % 1440
+        })
+        secDisplay.addView(stepperRow({ "Deep sleep ends: ${hm(sleepEnd)}" }) { dir ->
+            sleepEnd = (sleepEnd + dir * 30 + 1440) % 1440
+        })
         sheet.container.addView(secDisplay)
 
         // ---- 2. Voice & Language ----
@@ -225,12 +236,18 @@ class SettingsDialog(
             options = listOf("Strict" to "low", "Normal" to "normal", "High" to "high"),
             initial = selectedSensitivity
         ) { selectedSensitivity = it })
+        val swVoice = sw("Voice assistant (microphone on)", prefs.voiceEnabled)
         val swWakeWord = sw("Listen for wake word: Hey Polaris" + if (wakeStatus.isNotBlank()) " ($wakeStatus)" else "", prefs.wakeWordEnabled)
-        val swWave = sw("Double-wave to wake voice", prefs.useProximityWave)
+        val swVoiceSleep = sw("Wake word off during deep sleep", prefs.voiceMuteInSleep)
         val swTts = sw("Speak replies: TTS" + if (voiceStatus.isNotBlank()) " ($voiceStatus)" else "", prefs.speakReplies)
         val swBrief = sw("Morning briefing on wake", prefs.morningBriefing)
         val swFollow = sw("Follow-up listening after replies", prefs.followUp)
-        listOf(swWakeWord, swWave, swTts, swBrief, swFollow).forEach { secVoice.addView(it) }
+        fun syncVoiceEnabled() {
+            listOf(swWakeWord, swVoiceSleep, swBrief, swFollow).forEach { it.isEnabled = swVoice.isChecked }
+        }
+        syncVoiceEnabled()
+        swVoice.setOnCheckedChangeListener { _, _ -> syncVoiceEnabled() }
+        listOf(swVoice, swWakeWord, swVoiceSleep, swTts, swBrief, swFollow).forEach { secVoice.addView(it) }
         sheet.container.addView(secVoice)
 
         // ---- 3. Commute & Transit ----
@@ -372,14 +389,16 @@ class SettingsDialog(
             prefs.nightLockClock = swNightLock.isChecked
             prefs.nightBlackout = swNightBlackout.isChecked
             prefs.sensorDimEnabled = swSensorDim.isChecked
-            prefs.slideshowAirSwipe = swAirSwipe.isChecked
+            prefs.sleepStartMin = sleepStart
+            prefs.sleepEndMin = sleepEnd
 
             val langChanged = selectedLang != prefs.language
             val paceChanged = selectedPace != prefs.walkPace
             prefs.language = selectedLang
             prefs.wakeSensitivity = selectedSensitivity
+            prefs.voiceEnabled = swVoice.isChecked
             prefs.wakeWordEnabled = swWakeWord.isChecked
-            prefs.useProximityWave = swWave.isChecked
+            prefs.voiceMuteInSleep = swVoiceSleep.isChecked
             prefs.speakReplies = swTts.isChecked
             prefs.morningBriefing = swBrief.isChecked
             prefs.followUp = swFollow.isChecked

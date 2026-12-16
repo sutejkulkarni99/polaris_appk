@@ -8,7 +8,6 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.view.Window
 import android.view.animation.DecelerateInterpolator
-import java.util.Calendar
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -16,6 +15,7 @@ import kotlin.math.min
 class AmbientBrightnessController(
     context: Context,
     private val window: Window,
+    private val isSleepNow: () -> Boolean,
     private val onLightStateChanged: (LightState) -> Unit
 ) : SensorEventListener {
 
@@ -25,7 +25,8 @@ class AmbientBrightnessController(
         val isNight: Boolean,
         val screenBrightness: Float,
         val visualDimAlpha: Float,
-        val isBlackout: Boolean = false
+        val isBlackout: Boolean = false,
+        val isSleep: Boolean = false
     )
 
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
@@ -50,6 +51,7 @@ class AmbientBrightnessController(
     private var lastState: LightState? = null
     private var lastDispatchedNight: Boolean? = null
     private var lastDispatchedBlackout: Boolean? = null
+    private var lastDispatchedSleep: Boolean? = null
     private var lastDispatchedAlpha: Float = -1f
 
     fun start(autoDim: Boolean) {
@@ -107,7 +109,7 @@ class AmbientBrightnessController(
     }
 
     fun currentLightState(): LightState {
-        return lastState ?: LightState(null, "time", false, 1.0f, 1.0f)
+        return lastState ?: LightState(null, "time", false, 1.0f, 1.0f, false, false)
     }
 
     override fun onSensorChanged(event: SensorEvent?) {
@@ -124,9 +126,7 @@ class AmbientBrightnessController(
 
     fun recompute(snap: Boolean = false) {
         val now = System.currentTimeMillis()
-        val cal = Calendar.getInstance()
-        val hour = cal.get(Calendar.HOUR_OF_DAY)
-        val nightSchedule = (hour >= 23 || hour < 7)
+        val sleep = isSleepNow()
 
         if ((now - deviceLuxTs) >= 25_000L) {
             deviceEmaLux = null
@@ -140,7 +140,7 @@ class AmbientBrightnessController(
 
         emaLux = activeLux
         if (activeLux == null) {
-            isNight = nightSchedule
+            isNight = sleep
         } else {
             // Hysteresis prevents night/day flicker near 8 lux
             isNight = if (isNight) {
@@ -151,7 +151,7 @@ class AmbientBrightnessController(
         }
 
         val awakeOverride = forceWake || now < temporaryWakeUntilMs
-        val blackout = isNight && nightBlackoutEnabled && !awakeOverride && !forceNightDimForOverheat
+        val blackout = sleep && nightBlackoutEnabled && !awakeOverride && !forceNightDimForOverheat
 
         val (baseBright, baseAlpha) = computeBrightness(emaLux, isNight)
         val (targetBright, targetAlpha) = when {
@@ -167,16 +167,19 @@ class AmbientBrightnessController(
             isNight = isNight,
             screenBrightness = targetBright,
             visualDimAlpha = targetAlpha,
-            isBlackout = blackout
+            isBlackout = blackout,
+            isSleep = sleep
         )
         lastState = state
         if (snap ||
             isNight != lastDispatchedNight ||
             blackout != lastDispatchedBlackout ||
+            sleep != lastDispatchedSleep ||
             abs(targetAlpha - lastDispatchedAlpha) >= 0.015f
         ) {
             lastDispatchedNight = isNight
             lastDispatchedBlackout = blackout
+            lastDispatchedSleep = sleep
             lastDispatchedAlpha = targetAlpha
             onLightStateChanged(state)
         }
