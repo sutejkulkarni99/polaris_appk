@@ -81,6 +81,10 @@ class ClockWeatherController(
     private var quickTimerCountdownTv: TextView? = null
     private var quickTimerTargetId: Long = -1L
 
+    var leavingLabel: (() -> String?)? = null
+    var onLeavingTap: (() -> Unit)? = null
+    var onLeavingCancelTap: (() -> Unit)? = null
+
     private val slotViews = mutableListOf<View>()
     private val easeInterpolator = PathInterpolatorCompat.create(0.16f, 1f, 0.3f, 1f)
 
@@ -180,6 +184,8 @@ class ClockWeatherController(
             clockView.clockSub.maxLines = 2
             clockView.clockEvent.setTextSize(TypedValue.COMPLEX_UNIT_SP, (subSp * 0.85f).coerceIn(12f, 16f))
         } else {
+            clockView.clockTime.typeface = Typeface.create("sans-serif-condensed", Typeface.NORMAL)
+            clockView.clockSec.typeface = Typeface.create("sans-serif-condensed", Typeface.NORMAL)
             binding.contextDeckWrap.visibility = View.VISIBLE
             binding.contextDeckWrap.alpha = 1f
 
@@ -275,9 +281,9 @@ class ClockWeatherController(
 
         val maxW = (availW - gapPx - 4f * density).coerceAtLeast(40f * density)
         val sizeByW = (testPx * (maxW / (timeW + secW))) / scaledDensity
-        val maxH = (availH * 0.58f).coerceAtLeast(48f * density)
+        val maxH = (availH * 0.68f).coerceAtLeast(48f * density)
         val sizeByH = maxH / scaledDensity
-        val targetSp = min(sizeByW, sizeByH).coerceIn(54f, 180f)
+        val targetSp = min(sizeByW, sizeByH).coerceIn(54f, 200f)
 
         clockTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, targetSp)
         secTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, (targetSp * 0.21f).coerceIn(14f, 36f))
@@ -787,10 +793,13 @@ class ClockWeatherController(
         val activeTimer = timers.firstOrNull()
         val bulbPair = devices.take(2)
 
+        val leaveText = leavingLabel?.invoke()
         val structKey = buildString {
             append(activeTimer?.id ?: -1L).append(':').append(activeTimer?.paused ?: false)
             append('|')
             bulbPair.forEach { d -> append(d.id).append(':').append(d.isOn).append(':').append(d.brightness ?: -1).append(';') }
+            append('|')
+            append(leaveText ?: "")
         }
 
         if (structKey == quickStructureKey && quickTimerCountdownTv != null && activeTimer != null && activeTimer.id == quickTimerTargetId) {
@@ -991,6 +1000,18 @@ class ClockWeatherController(
             textSize = 12f
         })
         container.addView(footRow)
+
+        val leavePill = if (leaveText != null) {
+            PanelSheet.pill(context, leaveText, active = true) { onLeavingCancelTap?.invoke() }
+        } else {
+            PanelSheet.pill(context, "🚪 I'm leaving", active = false) { onLeavingTap?.invoke() }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(40)
+            ).apply { topMargin = dp(10) }
+        }
+        container.addView(leavePill)
     }
 
     private fun formatTimerCountdown(leftMs: Long, paused: Boolean): String {

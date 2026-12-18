@@ -304,4 +304,27 @@ class PanelPrefs(context: Context) {
         if (s == e) return false
         return if (s < e) m >= s && m < e else m >= s || m < e
     }
+
+    // ---- v3.0: mode, wake audio sharing, leaving routine ----
+    var mode: String
+        get() = if (prefs.getString("mode", "dev") == "casual") "casual" else "dev"
+        set(v) = prefs.edit().putString("mode", if (v == "casual") "casual" else "dev").apply()
+
+    val isDev: Boolean get() = mode == "dev"
+
+    var shareWakeAudio: Boolean
+        get() = prefs.getBoolean("share_wake_audio", isDev)
+        set(v) = prefs.edit().putBoolean("share_wake_audio", v).apply()
+
+    var leaveChecklist: String
+        get() = prefs.getString("leave_checklist", "Wallet, phone, keys") ?: "Wallet, phone, keys"
+        set(v) = prefs.edit().putString("leave_checklist", v.trim()).apply()
+
+    var leaveDelayMin: Int
+        get() = prefs.getInt("leave_delay_min", 10).coerceIn(1, 60)
+        set(v) = prefs.edit().putInt("leave_delay_min", v.coerceIn(1, 60)).apply()
+
+    var leaveLightsAtMs: Long
+        get() = prefs.getLong("leave_lights_at_ms", 0L)
+        set(v) = prefs.edit().putLong("leave_lights_at_ms", v).apply()
 }

@@ -25,7 +25,7 @@ import org.json.JSONObject
 /**
  * Swiss Bento departures / arrivals board (data from /api/panel/transit).
  *  - Each stop is wrapped in a #0D1016 Bento card with vector icons and vertically aligned badges.
- *  - Bottom strip: stops within 1.5 km sorted by walk time. Tap = view stop, long-press = pin / unpin.
+ *  - Bottom strip: tap = view stop, long-press = menu (favourite / pin / walk time).
  *  - Stop star: tap to set/clear preferred stop; walk label / long-press: override walk minutes.
  *  - Departure row: long-press to hide a line at that stop.
  */
@@ -220,8 +220,7 @@ class TransitBoard(
                         listener.onSelectStop(key)
                     }
                     setOnLongClickListener {
-                        listener.onInteraction()
-                        listener.onTogglePin(key)
+                        showStopMenu(key, s.optString("name"), s.optInt("walk_min"), preferred, pinned)
                         true
                     }
                 }
@@ -291,14 +290,15 @@ class TransitBoard(
         val star = ImageView(context).apply {
             setImageResource(R.drawable.ic_star)
             setColorFilter(color(if (pref) R.color.accent else R.color.fg_muted))
-            setPadding(0, dp(2), dp(6), dp(2))
+            setPadding(dp(10), dp(10), dp(10), dp(10))
             contentDescription = if (pref) "Preferred stop" else "Set preferred stop"
             setOnClickListener {
                 listener.onInteraction()
+                setColorFilter(color(if (!pref) R.color.accent else R.color.fg_muted))
                 listener.onSetPreferred(if (pref) "" else key)
             }
         }
-        row.addView(star, LinearLayout.LayoutParams(dp(24), dp(22)))
+        row.addView(star, LinearLayout.LayoutParams(dp(44), dp(44)))
 
         row.addView(
             text(s.optString("name"), 14.5f, color(R.color.fg_primary), bold = true).apply {
@@ -349,6 +349,26 @@ class TransitBoard(
         row.addView(walkWrap)
         row.setOnLongClickListener { askWalk(key, s.optString("name"), s.optInt("walk_min")); true }
         return row
+    }
+
+    private fun showStopMenu(key: String, name: String, walk: Int, preferred: Boolean, pinned: Boolean) {
+        listener.onInteraction()
+        val items = arrayOf(
+            if (preferred) "Remove favourite ★" else "Set as favourite ★",
+            if (pinned) "Unpin stop" else "Pin stop",
+            "Set walk time (${walk} min)…"
+        )
+        AlertDialog.Builder(context)
+            .setTitle(name)
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> listener.onSetPreferred(if (preferred) "" else key)
+                    1 -> listener.onTogglePin(key)
+                    2 -> askWalk(key, name, walk)
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun askWalk(key: String, name: String, current: Int) {

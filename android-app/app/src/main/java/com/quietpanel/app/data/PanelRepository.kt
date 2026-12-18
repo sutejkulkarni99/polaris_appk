@@ -1,6 +1,8 @@
 package com.quietpanel.app.data
 
 import android.content.Context
+import android.util.Base64
+import android.util.Log
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -137,7 +139,8 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
         lux: Double?,
         batteryPct: Int,
         batteryTempC: Float,
-        isCharging: Boolean
+        isCharging: Boolean,
+        extra: JSONObject? = null
     ) {
         val baseUrl = normalizeUrl(prefs.serverUrl)
         if (!prefs.telemetryEnabled || baseUrl.isEmpty()) return
@@ -155,6 +158,13 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
                     put("battery_temp_c", batteryTempC.toDouble())
                     put("charging", isCharging)
                     put("ts", System.currentTimeMillis() / 1000L)
+                    if (extra != null) {
+                        val keys = extra.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            put(k, extra.opt(k))
+                        }
+                    }
                 }
                 val body = json.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
                 val req = Request.Builder()
@@ -349,6 +359,7 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
         val o = try { JSONObject(txt) } catch (_: Exception) { JSONObject() }
         if (!resp.isSuccessful) return VoiceResult("", "", null, "", 0, o.optString("error", "HTTP ${resp.code}"))
         val ms = o.optJSONObject("ms")
+        val lab = o.optJSONObject("lab")
         return VoiceResult(
             heard = o.optString("heard", ""),
             reply = o.optString("reply", ""),
@@ -360,7 +371,11 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
             expectFollowup = o.optBoolean("expect_followup", false),
             actionsJson = o.optJSONArray("actions")?.toString() ?: "[]",
             card = if (o.isNull("card")) "" else o.optString("card", ""),
-            speakText = o.optString("speak_text", "")
+            speakText = o.optString("speak_text", ""),
+            turnId = o.optString("turn_id", ""),
+            labBrain = lab?.optString("brain", "") ?: "",
+            labStt = lab?.optString("stt", "") ?: "",
+            labFallback = lab?.optBoolean("fallback", false) ?: false
         )
     }
 
@@ -384,15 +399,230 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
     }
 
     /** Same pipeline as voice, but with text (used for the morning briefing). */
-    fun sendTextAsync(text: String, speak: Boolean = true, callback: (VoiceResult) -> Unit) {
+    fun sendTextAsync(text: String, speak: Boolean = true, sttSrc: String = "", callback: (VoiceResult) -> Unit) {
         val baseUrl = normalizeUrl(prefs.serverUrl)
         if (baseUrl.isEmpty()) { callback(VoiceResult("", "", null, "", 0, "Polaris not configured")); return }
         voiceExecutor.execute {
             try {
-                val url = "$baseUrl/api/panel/voice/text?speak=" + (if (speak) "1" else "0") + "&q=" + enc(text) + "&device_id=" + enc(prefs.deviceId) + "&lang=" + enc(prefs.language)
+                val srcParam = if (sttSrc.isNotBlank()) "&stt_src=" + enc(sttSrc) else ""
+                val url = "$baseUrl/api/panel/voice/text?speak=" + (if (speak) "1" else "0") + "&q=" + enc(text) + "&device_id=" + enc(prefs.deviceId) + "&lang=" + enc(prefs.language) + srcParam
                 slowClient.newCall(Request.Builder().url(url).build()).execute().use { resp -> callback(parseVoice(resp)) }
             } catch (e: Exception) {
                 callback(VoiceResult("", "", null, "", 0, e.message ?: "Request failed"))
+            }
+        }
+    }
+
+    fun parseLabChoice(o: JSONObject): LabChoice {
+        val session = o.optJSONObject("session")
+        return LabChoice(
+            brain = o.optString("brain", ""),
+            stt = o.optString("stt", ""),
+            shadow = if (o.isNull("shadow")) "" else o.optString("shadow", ""),
+            saveAudio = o.optBoolean("save_audio", false),
+            sessionId = session?.optString("id", "") ?: "",
+            sessionNote = session?.optString("note", "") ?: ""
+        )
+    }
+
+    fun fetchLabModelsAsync(callback: (LabModels?, String?) -> Unit) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        if (baseUrl.isEmpty()) {
+            callback(null, "Polaris not configured")
+            return
+        }
+        ioExecutor.execute {
+            try {
+                val req = Request.Builder()
+                    .url("$baseUrl/api/panel/voice/models?device_id=" + enc(prefs.deviceId))
+                    .header("Cache-Control", "no-store")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val txt = resp.body?.string().orEmpty()
+                    val o = try { JSONObject(txt) } catch (_: Exception) { JSONObject() }
+                    if (!resp.isSuccessful) {
+                        callback(null, o.optString("error").ifBlank { "HTTP ${resp.code}" })
+                        return@execute
+                    }
+                    val brains = mutableListOf<LabOption>()
+                    val brainsArr = o.optJSONArray("brains")
+                    if (brainsArr != null) {
+                        for (i in 0 until brainsArr.length()) {
+                            val item = brainsArr.optJSONObject(i) ?: continue
+                            val id = item.optString("id", "")
+                            if (id.isNotBlank()) {
+                                brains.add(
+                                    LabOption(
+                                        id = id,
+                                        label = item.optString("label", id),
+                                        available = item.optBoolean("available", false),
+                                        loaded = item.optBoolean("loaded", true)
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    val stt = mutableListOf<LabOption>()
+                    val sttArr = o.optJSONArray("stt")
+                    if (sttArr != null) {
+                        for (i in 0 until sttArr.length()) {
+                            val item = sttArr.optJSONObject(i) ?: continue
+                            val id = item.optString("id", "")
+                            if (id.isNotBlank()) {
+                                stt.add(
+                                    LabOption(
+                                        id = id,
+                                        label = item.optString("label", id),
+                                        available = item.optBoolean("available", false)
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    val choice = parseLabChoice(o.optJSONObject("choice") ?: JSONObject())
+                    callback(
+                        LabModels(
+                            brains = brains,
+                            stt = stt,
+                            choice = choice,
+                            testBrain = o.optString("test_brain", ""),
+                            testStt = o.optString("test_stt", "")
+                        ),
+                        null
+                    )
+                }
+            } catch (e: Exception) {
+                callback(null, e.message ?: "Failed to load models")
+            }
+        }
+    }
+
+    fun setLabConfigAsync(body: JSONObject, callback: (LabChoice?, String?) -> Unit) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        if (baseUrl.isEmpty()) {
+            callback(null, "Polaris not configured")
+            return
+        }
+        ioExecutor.execute {
+            try {
+                val reqBody = body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+                val req = Request.Builder()
+                    .url("$baseUrl/api/panel/voice/config?device_id=" + enc(prefs.deviceId))
+                    .post(reqBody)
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val txt = resp.body?.string().orEmpty()
+                    val o = try { JSONObject(txt) } catch (_: Exception) { JSONObject() }
+                    if (!resp.isSuccessful) {
+                        callback(null, o.optString("error").ifBlank { "HTTP ${resp.code}" })
+                        return@execute
+                    }
+                    callback(parseLabChoice(o.optJSONObject("choice") ?: JSONObject()), null)
+                }
+            } catch (e: Exception) {
+                callback(null, e.message ?: "Failed to save config")
+            }
+        }
+    }
+
+    fun sendVoiceFeedbackAsync(turnId: String, rating: Int, callback: (Boolean) -> Unit) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        if (baseUrl.isEmpty() || turnId.isBlank()) {
+            callback(false)
+            return
+        }
+        ioExecutor.execute {
+            try {
+                val reqBody = JSONObject()
+                    .put("turn_id", turnId)
+                    .put("rating", rating)
+                    .toString()
+                    .toRequestBody("application/json; charset=utf-8".toMediaType())
+                val req = Request.Builder()
+                    .url("$baseUrl/api/panel/voice/feedback?device_id=" + enc(prefs.deviceId))
+                    .post(reqBody)
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    callback(resp.isSuccessful)
+                }
+            } catch (_: Exception) {
+                callback(false)
+            }
+        }
+    }
+
+    fun postWakeEventAsync(meta: JSONObject, wav: ByteArray?) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        if (baseUrl.isEmpty()) return
+        ioExecutor.execute {
+            try {
+                val payload = JSONObject(meta.toString())
+                if (wav != null) {
+                    payload.put("audio_b64", Base64.encodeToString(wav, Base64.NO_WRAP))
+                }
+                val reqBody = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+                val req = Request.Builder()
+                    .url("$baseUrl/api/panel/voice/wake?device_id=" + enc(prefs.deviceId))
+                    .post(reqBody)
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        Log.w("QP", "postWakeEventAsync HTTP ${resp.code}")
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w("QP", "postWakeEventAsync failed: ${e.message}")
+            }
+        }
+    }
+
+    fun allLightsOffAsync(callback: (Boolean, Int, String?) -> Unit) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        if (baseUrl.isEmpty()) {
+            callback(false, 0, "Polaris not configured")
+            return
+        }
+        ioExecutor.execute {
+            try {
+                val reqBody = "{}".toRequestBody("application/json; charset=utf-8".toMediaType())
+                val req = Request.Builder()
+                    .url("$baseUrl/api/panel/home/all_off?device_id=" + enc(prefs.deviceId))
+                    .post(reqBody)
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val txt = resp.body?.string().orEmpty()
+                    val o = try { JSONObject(txt) } catch (_: Exception) { JSONObject() }
+                    if (resp.isSuccessful) {
+                        callback(o.optBoolean("ok", true), o.optInt("count", 0), null)
+                    } else {
+                        callback(false, 0, o.optString("error").ifBlank { "HTTP ${resp.code}" })
+                    }
+                }
+            } catch (e: Exception) {
+                callback(false, 0, e.message ?: "Request failed")
+            }
+        }
+    }
+
+    fun postCrashAsync(json: JSONObject, callback: (Boolean) -> Unit) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        if (baseUrl.isEmpty()) {
+            callback(false)
+            return
+        }
+        ioExecutor.execute {
+            try {
+                val payload = JSONObject(json.toString()).put("app_version", appVersion)
+                val reqBody = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+                val req = Request.Builder()
+                    .url("$baseUrl/api/panel/crash?device_id=" + enc(prefs.deviceId))
+                    .post(reqBody)
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    callback(resp.isSuccessful)
+                }
+            } catch (_: Exception) {
+                callback(false)
             }
         }
     }

@@ -74,6 +74,7 @@ class SetupDialog(
 
         var step = 1
         var selectedLang = prefs.language
+        var selectedMode = prefs.mode
         var serverUrl = prefs.serverUrl
         var deviceId = if (prefs.deviceId == "panel") "" else prefs.deviceId
         var room = prefs.room
@@ -365,6 +366,41 @@ class SetupDialog(
                     }
                     syncProf()
                     hubCard.addView(profRow)
+
+                    hubCard.addView(TextView(activity).apply {
+                        text = "Who uses this panel?"
+                        textSize = 11.5f
+                        setTextColor(col(R.color.fg_muted))
+                        setPadding(0, dp(10), 0, dp(6))
+                    })
+                    val useModeRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+                    val useModeOpts = listOf("Everyday (casual)" to "casual", "Developer" to "dev")
+                    val useModeViews = mutableListOf<Pair<String, TextView>>()
+                    fun syncUseMode() {
+                        useModeViews.forEach { (m, tv) ->
+                            val active = m == selectedMode
+                            tv.setBackgroundResource(if (active) R.drawable.bg_pill_active else R.drawable.bg_pill)
+                            tv.setTextColor(col(if (active) R.color.accent else R.color.fg_soft))
+                        }
+                    }
+                    useModeOpts.forEachIndexed { idx, (label, key) ->
+                        val tv = TextView(activity).apply {
+                            text = label
+                            textSize = 12.5f
+                            gravity = Gravity.CENTER
+                            setOnClickListener { v ->
+                                v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                selectedMode = key
+                                syncUseMode()
+                            }
+                        }
+                        useModeViews.add(key to tv)
+                        useModeRow.addView(tv, LinearLayout.LayoutParams(0, dp(34), 1f).apply {
+                            if (idx == 0) marginEnd = dp(8)
+                        })
+                    }
+                    syncUseMode()
+                    hubCard.addView(useModeRow)
                     stepBody.addView(hubCard)
 
                     val errTv = TextView(activity).apply {
@@ -773,6 +809,8 @@ class SetupDialog(
                             prefs.room = room
                             prefs.profile = selectedProfile
                             prefs.language = selectedLang
+                            prefs.mode = selectedMode
+                            prefs.shareWakeAudio = (selectedMode == "dev")
                             prefs.fixedPosition = fixedPos
                             prefs.useLocation = true
                             prefs.walkPace = selectedPace
@@ -782,6 +820,7 @@ class SetupDialog(
                                 .put("room", prefs.room)
                                 .put("lang", prefs.language)
                                 .put("pace", prefs.walkPace)
+                                .put("mode", prefs.mode)
                             if (pinnedStops.isNotEmpty()) {
                                 body.put("pins", JSONArray(pinnedStops.toList()))
                             }

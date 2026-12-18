@@ -8,6 +8,7 @@ import android.media.MediaRecorder
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import org.json.JSONArray
 import org.json.JSONObject
 import org.vosk.LibVosk
 import org.vosk.LogLevel
@@ -32,7 +33,8 @@ class VoskEngine(
     private val sensitivityProvider: () -> String,
     private val minConf: () -> Float,
     private val onWake: () -> Unit,
-    private val onCommand: (String) -> Unit
+    private val onCommand: (String) -> Unit,
+    private val onWakeDetail: (JSONObject, ByteArray?) -> Unit = { _, _ -> }
 ) {
     private data class SensitivityProfile(
         val minRms: Double,
@@ -49,9 +51,9 @@ class VoskEngine(
         private const val RING_SIZE = 32
 
         private const val GRAMMAR_WAKE =
-            """["hey polaris", "ok polaris", "hallo polaris", "polaris", "hey", "hello", "okay", "ok", "hallo", "yes", "no", "please", "thanks", "thank you", "sorry", "good", "morning", "night", "what", "time", "weather", "timer", "alarm", "[unk]"]"""
+            """["hey polaris", "ok polaris", "hallo polaris", "polaris", "hey paris", "hey harris", "hey clarice", "hey lars", "hey police", "solaris", "polar", "polish", "paris", "hilarious", "hey", "okay", "hello", "[unk]"]"""
         private const val GRAMMAR_RING =
-            """["hey polaris", "ok polaris", "hallo polaris", "stop", "cancel", "snooze", "polaris", "hey", "hello", "okay", "ok", "hallo", "yes", "no", "please", "thanks", "thank you", "sorry", "good", "morning", "night", "what", "time", "weather", "timer", "alarm", "[unk]"]"""
+            """["hey polaris", "ok polaris", "hallo polaris", "stop", "cancel", "snooze", "polaris", "hey paris", "hey harris", "solaris", "polar", "paris", "hey", "okay", "[unk]"]"""
 
         private val WAKE_PHRASES = setOf("hey polaris", "ok polaris", "hallo polaris")
         private val RING_COMMANDS = setOf("stop", "cancel", "snooze")
@@ -76,6 +78,11 @@ class VoskEngine(
     @Volatile private var lastWakeTriggerMs = 0L
     @Volatile private var lastCommandTriggerMs = 0L
     @Volatile private var pendingReset = false
+    @Volatile private var lastCandidate: JSONObject? = null
+    @Volatile private var lastExtractC0 = 0.0
+    @Volatile private var lastExtractC1 = 0.0
+    @Volatile private var lastExtractFloor = 0.0
+    private var lastNearMissReportMs = 0L
 
     private var audioThread: Thread? = null
 
@@ -201,12 +208,24 @@ class VoskEngine(
             val ringTimes = LongArray(RING_SIZE)
             val ringRms = DoubleArray(RING_SIZE)
             var ringIdx = 0
+            val pre = ShortArray(SAMPLE_RATE * 2)
+            var preIdx = 0
+            var preFilled = false
 
             try {
                 audioRecord.startRecording()
                 while (running) {
                     val n = audioRecord.read(chunk, 0, chunk.size)
                     if (n <= 0) continue
+
+                    for (i in 0 until n) {
+                        pre[preIdx] = chunk[i]
+                        preIdx++
+                        if (preIdx >= pre.size) {
+                            preIdx = 0
+                            preFilled = true
+                        }
+                    }
 
                     val now = SystemClock.elapsedRealtime()
                     if (pendingReset) {
@@ -259,11 +278,37 @@ class VoskEngine(
                         }
                         val wakePhrase = extractExactWakePhrase(resJson)
                         if (wakePhrase != null && tryAcceptWake(now, peakRmsLast1200Ms, noiseFloorRms)) {
+                            val meta = JSONObject()
+                                .put("event", "wake")
+                                .put("phrase", wakePhrase)
+                                .put("conf", JSONArray().put(lastExtractC0).put(lastExtractC1))
+                                .put("floor", lastExtractFloor)
+                                .put("sensitivity", sensitivityProvider())
+                                .put("peak_rms", peakRmsLast1200Ms)
+                                .put("noise_rms", noiseFloorRms)
+                                .put("ts", System.currentTimeMillis())
+                            val wav = snapshotWav(pre, preIdx, preFilled)
+                            lastCandidate = null
                             try {
                                 rec.reset()
                             } catch (_: Exception) {
                             }
+                            main.post { onWakeDetail(meta, wav) }
                             main.post { onWake() }
+                        } else {
+                            val cand = lastCandidate
+                            if (cand != null && now - lastNearMissReportMs >= 30_000L) {
+                                lastNearMissReportMs = now
+                                lastCandidate = null
+                                cand.put("peak_rms", peakRmsLast1200Ms)
+                                    .put("noise_rms", noiseFloorRms)
+                                    .put("ts", System.currentTimeMillis())
+                                    .put("outcome", "near_miss")
+                                val wav = snapshotWav(pre, preIdx, preFilled)
+                                main.post { onWakeDetail(cand, wav) }
+                            } else {
+                                lastCandidate = null
+                            }
                         }
                     }
                 }
@@ -335,7 +380,56 @@ class VoskEngine(
         return true
     }
 
+    private fun snapshotWav(pre: ShortArray, idx: Int, filled: Boolean): ByteArray {
+        val count = if (filled) pre.size else idx
+        val dataSize = count * 2
+        val totalSize = 44 + dataSize
+        val out = ByteArray(totalSize)
+
+        fun putStr(pos: Int, s: String) {
+            for (i in s.indices) out[pos + i] = s[i].code.toByte()
+        }
+        fun putIntLE(pos: Int, v: Int) {
+            out[pos] = (v and 0xFF).toByte()
+            out[pos + 1] = ((v ushr 8) and 0xFF).toByte()
+            out[pos + 2] = ((v ushr 16) and 0xFF).toByte()
+            out[pos + 3] = ((v ushr 24) and 0xFF).toByte()
+        }
+        fun putShortLE(pos: Int, v: Int) {
+            out[pos] = (v and 0xFF).toByte()
+            out[pos + 1] = ((v ushr 8) and 0xFF).toByte()
+        }
+
+        putStr(0, "RIFF")
+        putIntLE(4, 36 + dataSize)
+        putStr(8, "WAVE")
+        putStr(12, "fmt ")
+        putIntLE(16, 16)
+        putShortLE(20, 1)
+        putShortLE(22, 1)
+        putIntLE(24, SAMPLE_RATE)
+        putIntLE(28, SAMPLE_RATE * 2)
+        putShortLE(32, 2)
+        putShortLE(34, 16)
+        putStr(36, "data")
+        putIntLE(40, dataSize)
+
+        var p = 44
+        if (filled) {
+            for (i in idx until pre.size) {
+                putShortLE(p, pre[i].toInt())
+                p += 2
+            }
+        }
+        for (i in 0 until idx) {
+            putShortLE(p, pre[i].toInt())
+            p += 2
+        }
+        return out
+    }
+
     private fun extractExactWakePhrase(json: String?): String? {
+        lastCandidate = null
         if (json.isNullOrBlank()) return null
         val o = try {
             JSONObject(json)
@@ -363,8 +457,17 @@ class VoskEngine(
         val word1 = w1.optString("word", "").trim().lowercase(Locale.US)
         if (word0 == "[unk]" || word1 == "[unk]") return null
         if (word0 != tokens[0] || word1 != tokens[1]) return null
-        if (w0.optDouble("conf", 0.0) < floor) return null
-        if (w1.optDouble("conf", 0.0) < floor) return null
+        val c0 = w0.optDouble("conf", 0.0)
+        val c1 = w1.optDouble("conf", 0.0)
+        if (c0 < floor || c1 < floor) {
+            lastCandidate = JSONObject()
+                .put("event", "near_miss")
+                .put("phrase", raw)
+                .put("conf", JSONArray().put(c0).put(c1))
+                .put("floor", floor)
+                .put("sensitivity", sensitivityProvider())
+            return null
+        }
 
         val t0 = w0.optDouble("start", -1.0)
         val w1Start = w1.optDouble("start", -1.0)
@@ -374,6 +477,9 @@ class VoskEngine(
         val span = t1 - t0
         if (span < 0.40 || span > 1.60) return null
 
+        lastExtractC0 = c0
+        lastExtractC1 = c1
+        lastExtractFloor = floor
         return raw
     }
 

@@ -2,6 +2,7 @@ package com.quietpanel.app
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -36,6 +37,7 @@ import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.quietpanel.app.data.CrashReporter
 import com.quietpanel.app.data.DataSource
 import com.quietpanel.app.data.PanelPrefs
 import com.quietpanel.app.data.PanelRepository
@@ -54,6 +56,7 @@ import com.quietpanel.app.ui.ShoppingDialog
 import com.quietpanel.app.ui.SmartHomeDialog
 import com.quietpanel.app.ui.TimerDialog
 import com.quietpanel.app.ui.TransitBoard
+import com.quietpanel.app.voice.LeavingRoutine
 import com.quietpanel.app.voice.LocationHelper
 import com.quietpanel.app.voice.VoiceController
 import org.json.JSONObject
@@ -84,6 +87,7 @@ class MainActivity : AppCompatActivity() {
 
     // v2
     private lateinit var voice: VoiceController
+    private lateinit var leaving: LeavingRoutine
     private lateinit var location: LocationHelper
     private var lastAnnounceId: String = ""
     private var lastLocationMs: Long = 0L
@@ -132,6 +136,7 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("ClickableViewAccessibility", "SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashReporter.install(this)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
@@ -145,6 +150,7 @@ class MainActivity : AppCompatActivity() {
 
         prefs = PanelPrefs(this)
         repository = PanelRepository(this, prefs)
+        CrashReporter.sendPending(repository, prefs)
         uiController = ClockWeatherController(
             context = this,
             binding = binding,
@@ -237,8 +243,19 @@ class MainActivity : AppCompatActivity() {
                 isVoiceRinging = ringing
                 syncWakeOverride()
             },
-            onShowShopping = { openShopping() }
+            onShowShopping = { openShopping() },
+            onLeaving = { s -> leaving.start(s) },
+            onLeavingCancel = { leaving.cancel() }
         )
+        leaving = LeavingRoutine(
+            prefs = prefs,
+            repository = repository,
+            onChanged = { uiController.syncQuickDeck(voice.keeper, currentSummary?.smartDevices.orEmpty()) },
+            onNotice = { title, text -> voice.notice(title, text) }
+        )
+        uiController.leavingLabel = { leaving.label() }
+        uiController.onLeavingTap = { voice.startLeavingByTap() }
+        uiController.onLeavingCancelTap = { leaving.cancel() }
         brightnessController.setNightBlackoutEnabled(prefs.nightBlackout)
         binding.micButton.setOnClickListener { voice.startListening("tap") }
         binding.micButton.setOnLongClickListener { showTransitManual(); true }
@@ -325,6 +342,7 @@ class MainActivity : AppCompatActivity() {
     private fun onSecondTick() {
         uiController.tickClock(Date())
         voice.tick()
+        leaving.tick()
         transitTick()
         brightnessController.recompute(snap = false)
 
@@ -344,11 +362,22 @@ class MainActivity : AppCompatActivity() {
             showSlideshow()
         }
 
-        // Report battery & lux telemetry back to Polaris every 60s
+        // Report battery, lux & device telemetry back to Polaris every 60s
         if (System.currentTimeMillis() - lastTelemetryMs > 60_000L) {
             lastTelemetryMs = System.currentTimeMillis()
             val bat = batteryMonitor.latestState
-            repository.postTelemetryAsync(light.lux, bat.levelPct, bat.tempC, bat.isPlugged)
+            val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            val mi = ActivityManager.MemoryInfo()
+            am.getMemoryInfo(mi)
+            val extra = JSONObject()
+                .put("mode", prefs.mode)
+                .put("voice_state", voice.state.name.lowercase())
+                .put("wake_status", voice.wakeStatus)
+                .put("wake_running", voice.wakeRunning)
+                .put("wake_restarts", voice.wakeRestarts)
+                .put("free_mem_mb", (mi.availMem / (1024L * 1024L)).toInt())
+                .put("low_mem", mi.lowMemory)
+            repository.postTelemetryAsync(light.lux, bat.levelPct, bat.tempC, bat.isPlugged, extra)
         }
     }
 
@@ -683,7 +712,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun savePrefs(body: JSONObject) {
-        repository.setDevicePrefsAsync(body) { _ -> mainHandler.post { if (transit.isShowing || uiController.currentDeckPage == ClockWeatherController.DeckPage.COMMUTE) fetchTransitNow() } }
+        repository.setDevicePrefsAsync(body) { res ->
+            mainHandler.post {
+                if (res == null) {
+                    voice.notice("Departures", "Couldn't save — Polaris not reachable")
+                } else if (transit.isShowing) {
+                    Toast.makeText(this, "Saved", Toast.LENGTH_SHORT).show()
+                }
+                if (transit.isShowing || uiController.currentDeckPage == ClockWeatherController.DeckPage.COMMUTE) {
+                    fetchTransitNow()
+                }
+            }
+        }
     }
 
     private fun openSetup() {
@@ -817,6 +857,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun sendKioskKey(keyCode: Int) {
         val w = binding.slideshowWebView
+        w.requestFocus()
         val t = SystemClock.uptimeMillis()
         w.dispatchKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_DOWN, keyCode, 0))
         w.dispatchKeyEvent(KeyEvent(t, t + 30L, KeyEvent.ACTION_UP, keyCode, 0))

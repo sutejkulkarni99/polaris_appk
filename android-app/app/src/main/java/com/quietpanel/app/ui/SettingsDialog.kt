@@ -14,6 +14,7 @@ import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
 import androidx.core.widget.ImageViewCompat
@@ -248,7 +249,43 @@ class SettingsDialog(
         syncVoiceEnabled()
         swVoice.setOnCheckedChangeListener { _, _ -> syncVoiceEnabled() }
         listOf(swVoice, swWakeWord, swVoiceSleep, swTts, swBrief, swFollow).forEach { secVoice.addView(it) }
+
+        var leaveDelay = prefs.leaveDelayMin
+        secVoice.addView(TextView(context).apply {
+            text = "Leaving checklist"
+            textSize = 12f
+            setTextColor(col(R.color.fg_muted))
+            setPadding(0, dp(10), 0, dp(6))
+        })
+        val editLeaveChecklist = EditText(context).apply {
+            setText(prefs.leaveChecklist)
+            hint = "Wallet, phone, keys"
+            textSize = 13f
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT
+            setTextColor(col(R.color.fg_primary))
+            setHintTextColor(col(R.color.fg_muted))
+            setBackgroundResource(R.drawable.bg_dialog_input)
+            setPadding(dp(10), 0, dp(10), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(40)
+            ).apply {
+                bottomMargin = dp(4)
+            }
+        }
+        secVoice.addView(editLeaveChecklist)
+        secVoice.addView(stepperRow({ "Lights off after: $leaveDelay min" }) { dir ->
+            leaveDelay = (leaveDelay + dir).coerceIn(1, 60)
+        })
+
         sheet.container.addView(secVoice)
+
+        if (prefs.isDev) {
+            VoiceLabSection(context, repository) { msg ->
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            }.build(sheet.container)
+        }
 
         // ---- 3. Commute & Transit ----
         var tStart = prefs.transitStartHour
@@ -394,6 +431,8 @@ class SettingsDialog(
 
             val langChanged = selectedLang != prefs.language
             val paceChanged = selectedPace != prefs.walkPace
+            val newChecklist = editLeaveChecklist.text.toString().trim()
+            val leaveChanged = newChecklist != prefs.leaveChecklist || leaveDelay != prefs.leaveDelayMin
             prefs.language = selectedLang
             prefs.wakeSensitivity = selectedSensitivity
             prefs.voiceEnabled = swVoice.isChecked
@@ -402,6 +441,8 @@ class SettingsDialog(
             prefs.speakReplies = swTts.isChecked
             prefs.morningBriefing = swBrief.isChecked
             prefs.followUp = swFollow.isChecked
+            prefs.leaveChecklist = newChecklist
+            prefs.leaveDelayMin = leaveDelay
 
             prefs.transitStartHour = tStart
             prefs.transitEndHour = tEnd
@@ -412,9 +453,13 @@ class SettingsDialog(
             prefs.autoStartOnBoot = swBoot.isChecked
             prefs.telemetryEnabled = swTelemetry.isChecked
 
-            if (paceChanged || langChanged) {
+            if (paceChanged || langChanged || leaveChanged) {
                 repository.setDevicePrefsAsync(
-                    JSONObject().put("pace", selectedPace).put("lang", selectedLang)
+                    JSONObject()
+                        .put("pace", selectedPace)
+                        .put("lang", selectedLang)
+                        .put("leave_checklist", prefs.leaveChecklist)
+                        .put("leave_delay_min", prefs.leaveDelayMin)
                 )
             }
 
@@ -428,6 +473,30 @@ class SettingsDialog(
         actions.addView(cancelBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(38)).apply { marginEnd = dp(8) })
         actions.addView(saveBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(38)))
         sheet.container.addView(actions)
+
+        val modePill = PanelSheet.pill(context, "Mode: Developer ⇄ Everyday", active = false) {
+            val next = if (prefs.isDev) "casual" else "dev"
+            prefs.mode = next
+            repository.setDevicePrefsAsync(JSONObject().put("mode", next))
+            Toast.makeText(
+                context,
+                if (next == "dev") "Developer mode enabled" else "Everyday mode enabled",
+                Toast.LENGTH_SHORT
+            ).show()
+            saved = true
+            sheet.dismiss()
+            onSaved()
+        }.apply {
+            textSize = 11.5f
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = dp(12)
+            }
+        }
+        sheet.container.addView(modePill)
 
         sheet.dialog.show()
     }

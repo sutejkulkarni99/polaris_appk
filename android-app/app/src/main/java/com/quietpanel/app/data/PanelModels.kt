@@ -65,7 +65,35 @@ data class VoiceResult(
     /** Extra lines for the card (departure options, shopping list) */
     val card: String = "",
     /** reply text cleaned for speaking (Hbf -> main station, ...) */
-    val speakText: String = ""
+    val speakText: String = "",
+    val turnId: String = "",
+    val labBrain: String = "",
+    val labStt: String = "",
+    val labFallback: Boolean = false
+)
+
+data class LabOption(
+    val id: String,
+    val label: String,
+    val available: Boolean,
+    val loaded: Boolean = true
+)
+
+data class LabChoice(
+    val brain: String,
+    val stt: String,
+    val shadow: String,
+    val saveAudio: Boolean,
+    val sessionId: String,
+    val sessionNote: String
+)
+
+data class LabModels(
+    val brains: List<LabOption>,
+    val stt: List<LabOption>,
+    val choice: LabChoice,
+    val testBrain: String,
+    val testStt: String
 )
 
 data class WeatherData(

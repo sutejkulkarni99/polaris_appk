@@ -10,6 +10,7 @@ import android.os.Looper
 import android.view.HapticFeedbackConstants
 import android.view.View
 import androidx.core.content.ContextCompat
+import com.quietpanel.app.R
 import com.quietpanel.app.data.Announcement
 import com.quietpanel.app.data.PanelPrefs
 import com.quietpanel.app.data.PanelRepository
@@ -17,6 +18,7 @@ import com.quietpanel.app.data.VoiceResult
 import com.quietpanel.app.databinding.ActivityMainBinding
 import com.quietpanel.app.ui.VoiceHaloView
 import org.json.JSONArray
+import org.json.JSONObject
 import java.util.Locale
 
 /**
@@ -36,7 +38,9 @@ class VoiceController(
     private val onShowTransit: (arrivals: Boolean, stop: String) -> Unit,
     private val isPolarisOnline: () -> Boolean = { true },
     private val onRingingChanged: (Boolean) -> Unit = {},
-    private val onShowShopping: () -> Unit = {}
+    private val onShowShopping: () -> Unit = {},
+    private val onLeaving: (Int) -> Unit = {},
+    private val onLeavingCancel: () -> Unit = {}
 ) {
     enum class State { IDLE, LISTENING, THINKING, SPEAKING, RINGING }
 
@@ -53,13 +57,28 @@ class VoiceController(
         sensitivityProvider = { prefs.wakeSensitivity },
         minConf = { prefs.wakeThreshold },
         onWake = { main.post { onWakeWord() } },
-        onCommand = { w -> main.post { onCommandWord(w) } }
+        onCommand = { w -> main.post { onCommandWord(w) } },
+        onWakeDetail = { meta, wav ->
+            val sendWav = if (prefs.isDev || prefs.shareWakeAudio) wav else null
+            if (meta.optString("event") == "near_miss") {
+                repository.postWakeEventAsync(meta, sendWav)
+            } else {
+                main.removeCallbacks(flushWake)
+                pendingWake = meta to sendWav
+                main.postDelayed(flushWake, 12_000L)
+            }
+        }
     )
     private val local = LocalSpeech(activity) { prefs.language }
     private var localSttBroken = false
     private val useLocalStt: Boolean get() = prefs.profile == "local" && !localSttBroken && local.sttAvailable
     private val useLocalTts: Boolean get() = prefs.profile == "local" && local.ttsReady
     private val hideCard = Runnable { if (state != State.RINGING) binding.voiceCard.visibility = View.GONE }
+    private var pendingWake: Pair<JSONObject, ByteArray?>? = null
+    private val flushWake = Runnable { sendPendingWake("no_speech", "") }
+    private var wakeDownSinceMs = 0L
+    var wakeRestarts: Int = 0
+    val wakeRunning: Boolean get() = vosk.isRunning
     private var resumed = false
     private var nightMode = false
     private var blackoutMode = false
@@ -70,6 +89,10 @@ class VoiceController(
 
     private fun updateState(next: State) {
         state = next
+        if (next != State.LISTENING) {
+            binding.voiceHeard.setOnClickListener(null)
+            binding.voiceHeard.isClickable = false
+        }
         vosk.setRinging(next == State.RINGING)
         binding.voiceHalo.setMode(
             when (next) {
@@ -79,6 +102,10 @@ class VoiceController(
                 State.IDLE, State.SPEAKING -> VoiceHaloView.Mode.OFF
             }
         )
+    }
+
+    fun notice(title: String, text: String, holdMs: Long = 3500L) {
+        if (state == State.IDLE) showCard(title, "", text, hideAfterMs = holdMs)
     }
 
     val wakeStatus: String get() = if (!VoskEngine.modelBundled(activity)) "model missing" else vosk.status
@@ -150,13 +177,15 @@ class VoiceController(
         }
     }
 
-    /** Keep the keyword spotter running whenever the mic is not used by the recorder. */
-    private fun syncWake() {
-        val want = resumed && !inCall && prefs.voiceEnabled && hasMicPermission() && VoskEngine.modelBundled(activity) &&
+    private fun wantWake(): Boolean =
+        resumed && !inCall && prefs.voiceEnabled && hasMicPermission() && VoskEngine.modelBundled(activity) &&
             (prefs.wakeWordEnabled || state == State.RINGING) &&
             !(prefs.voiceMuteInSleep && prefs.isInSleepWindow() && state != State.RINGING) &&
             state != State.LISTENING
-        if (want) vosk.start() else vosk.stop()
+
+    /** Keep the keyword spotter running whenever the mic is not used by the recorder. */
+    private fun syncWake() {
+        if (wantWake()) vosk.start() else vosk.stop()
         main.postDelayed({ updateMicButton() }, 500)
     }
 
@@ -171,6 +200,19 @@ class VoiceController(
         if (call != wasInCall) {
             wasInCall = call
             if (call) { if (state == State.LISTENING) { recorder.cancel(); local.cancelListen(); updateState(State.IDLE); hideNow() }; vosk.stop() } else syncWake()
+        }
+        val want = wantWake()
+        if (want && state == State.IDLE && !vosk.isRunning) {
+            val now = System.currentTimeMillis()
+            if (wakeDownSinceMs == 0L) wakeDownSinceMs = now
+            else if (now - wakeDownSinceMs > 20_000L) {
+                vosk.stop()
+                vosk.start()
+                wakeDownSinceMs = 0L
+                wakeRestarts++
+            }
+        } else {
+            wakeDownSinceMs = 0L
         }
         val due = keeper.takeDue()
         if (due.isNotEmpty()) ring(due)
@@ -244,6 +286,19 @@ class VoiceController(
             else -> "Speak now"
         }
         showCard("Listening · $attribution", subtitle, "")
+        if (state == State.LISTENING && (source.equals("wake", true) || source.equals("Hey Polaris", true))) {
+            binding.voiceHeard.text = "Tap here if I woke up by mistake"
+            binding.voiceHeard.visibility = View.VISIBLE
+            binding.voiceHeard.setOnClickListener {
+                recorder.cancel()
+                local.cancelListen()
+                sendPendingWake("user_cancel", "")
+                updateState(State.IDLE)
+                hideNow()
+                vosk.suppressWakeFor(3000L)
+                syncWake()
+            }
+        }
         main.postDelayed({
             if (state != State.LISTENING) return@postDelayed
             if (useLocalStt) {
@@ -280,10 +335,20 @@ class VoiceController(
         } catch (_: Exception) {}
     }
 
+    private fun sendPendingWake(outcome: String, heard: String) {
+        main.removeCallbacks(flushWake)
+        val (meta, wav) = pendingWake ?: return
+        pendingWake = null
+        meta.put("outcome", outcome)
+        if (heard.isNotBlank()) meta.put("heard", heard.take(200))
+        repository.postWakeEventAsync(meta, wav)
+    }
+
     private fun onLocalHeard(text: String?, err: String?, fatal: Boolean, followUp: Boolean, source: String) {
         binding.voiceDot.scaleX = 1f; binding.voiceDot.scaleY = 1f
         if (state != State.LISTENING) return
         if (text == null) {
+            sendPendingWake("no_speech", "")
             vosk.suppressWakeFor(1200L)
             updateState(State.IDLE)
             if (fatal) {
@@ -316,7 +381,7 @@ class VoiceController(
         updateState(State.THINKING)
         showCard("Thinking…", "“$text”", "")
         syncWake()
-        repository.sendTextAsync(text, speak = !useLocalTts) { res -> main.post { onResult(res) } }
+        repository.sendTextAsync(text, speak = !useLocalTts, sttSrc = "phone") { res -> main.post { onResult(res) } }
     }
 
     private var lastHeardLocal: String = ""
@@ -331,6 +396,7 @@ class VoiceController(
     private fun onRecorded(wav: ByteArray?, err: String?, followUp: Boolean) {
         binding.voiceDot.scaleX = 1f; binding.voiceDot.scaleY = 1f
         if (wav == null) {
+            sendPendingWake("no_speech", "")
             vosk.suppressWakeFor(1200L)
             updateState(State.IDLE)
             if (err != null && !followUp) showCard("Voice", err, "", hideAfterMs = 2500) else hideNow()
@@ -381,6 +447,8 @@ class VoiceController(
         repository.sendTextAsync(q, speak = !useLocalTts) { res -> main.post { onResult(res) } }
     }
 
+    fun startLeavingByTap() = askTextQuestion("I'm leaving")
+
     private fun onResult(res: VoiceResult, showHeard: Boolean = true) {
         onActivity()
         if (state != State.THINKING) return // interrupted (ringing, new wake word)
@@ -409,12 +477,52 @@ class VoiceController(
             syncWake()
             return
         }
+        sendPendingWake("spoke", res.heard)
         val actions = try { JSONArray(res.actionsJson) } catch (_: Exception) { JSONArray() }
         val localReply = runActions(actions)
         val reply = localReply ?: res.reply
         val secs = if (res.totalMs > 0) String.format(Locale.US, " · %.1fs", res.totalMs / 1000f) else ""
         val body = if (res.card.isNotBlank()) reply + "\n\n" + res.card else reply
         showCard("Polaris$secs", if (showHeard) "“${res.heard}”" else "", body)
+        val hasTurnId = res.turnId.isNotBlank()
+        val devMeta = if (prefs.isDev) {
+            listOfNotNull(
+                res.labStt.takeIf { it.isNotBlank() },
+                res.labBrain.takeIf { it.isNotBlank() },
+                if (res.labFallback) "fallback" else null
+            ).joinToString(" · ")
+        } else ""
+        if (hasTurnId || devMeta.isNotBlank()) {
+            binding.voiceLabRow.visibility = View.VISIBLE
+            binding.voiceLabTag.text = devMeta
+            binding.voiceLabTag.setTextColor(
+                ContextCompat.getColor(activity, if (res.labFallback) R.color.accent else R.color.fg_muted)
+            )
+            if (hasTurnId) {
+                binding.voiceRateUp.visibility = View.VISIBLE
+                binding.voiceRateDown.visibility = View.VISIBLE
+                binding.voiceRateUp.isEnabled = true
+                binding.voiceRateDown.isEnabled = true
+                binding.voiceRateUp.setBackgroundResource(R.drawable.bg_pill)
+                binding.voiceRateDown.setBackgroundResource(R.drawable.bg_pill)
+                fun rate(r: Int) {
+                    onActivity()
+                    binding.voiceRateUp.isEnabled = false
+                    binding.voiceRateDown.isEnabled = false
+                    binding.voiceRateUp.setBackgroundResource(if (r > 0) R.drawable.bg_pill_active else R.drawable.bg_pill)
+                    binding.voiceRateDown.setBackgroundResource(if (r < 0) R.drawable.bg_pill_active else R.drawable.bg_pill)
+                    repository.sendVoiceFeedbackAsync(res.turnId, r) { _ ->
+                        main.post { scheduleHide(4000) }
+                    }
+                    scheduleHide(4000)
+                }
+                binding.voiceRateUp.setOnClickListener { rate(1) }
+                binding.voiceRateDown.setOnClickListener { rate(-1) }
+            } else {
+                binding.voiceRateUp.visibility = View.GONE
+                binding.voiceRateDown.visibility = View.GONE
+            }
+        }
         val hold = if (res.card.isNotBlank()) 25_000L else 9000L
         val wantFollowUp = prefs.followUp && !res.end && res.expectFollowup
         val next = { if (wantFollowUp && resumed && state == State.IDLE) startListening("followup") }
@@ -448,6 +556,8 @@ class VoiceController(
                     "transit" -> onShowTransit(a.optBoolean("arrivals", false), a.optString("stop", ""))
                     "shopping" -> onShowShopping()
                 }
+                "leaving" -> onLeaving(a.optInt("lights_off_in_s", prefs.leaveDelayMin * 60))
+                "leaving_cancel" -> onLeavingCancel()
             }
         }
         tick()
@@ -627,6 +737,7 @@ class VoiceController(
     private fun showCard(title: String, heard: String, reply: String, hideAfterMs: Long = 0) {
         main.removeCallbacks(hideCard)
         if (state != State.RINGING) binding.voiceRingActions.visibility = View.GONE
+        binding.voiceLabRow.visibility = View.GONE
         binding.voiceStatus.text = title
         binding.voiceHeard.text = heard
         binding.voiceHeard.visibility = if (heard.isBlank()) View.GONE else View.VISIBLE
