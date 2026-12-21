@@ -494,6 +494,58 @@
         </LinearLayout>
     </LinearLayout>
 
+    <!-- Compact update ready card (shown when tap install is needed, hidden in slideshow) -->
+    <LinearLayout
+        android:id="@+id/updateReadyCard"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginStart="24dp"
+        android:layout_marginEnd="24dp"
+        android:layout_marginBottom="18dp"
+        android:background="@drawable/bg_sheet"
+        android:elevation="6dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="16dp"
+        android:paddingTop="10dp"
+        android:paddingEnd="10dp"
+        android:paddingBottom="10dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/updateReadyText"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="sans-serif-medium"
+            android:textColor="@color/fg_primary"
+            android:textSize="13.5sp" />
+
+        <TextView
+            android:id="@+id/btnUpdateInstall"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:layout_marginStart="12dp"
+            android:background="@drawable/bg_pill_active"
+            android:fontFamily="sans-serif-medium"
+            android:gravity="center"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:text="Install"
+            android:textColor="@color/accent"
+            android:textSize="12.5sp" />
+
+        <TextView
+            android:id="@+id/btnUpdateDismiss"
+            android:layout_width="32dp"
+            android:layout_height="34dp"
+            android:layout_marginStart="6dp"
+            android:gravity="center"
+            android:text="✕"
+            android:textColor="@color/fg_muted"
+            android:textSize="13sp" />
+    </LinearLayout>
+
     <!-- Perimeter Voice Halo overlay -->
     <com.quietpanel.app.ui.VoiceHaloView
         android:id="@+id/voiceHalo"

@@ -3,8 +3,10 @@ package com.quietpanel.app
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.ActivityManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -14,7 +16,6 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.provider.Settings
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -33,7 +34,6 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -43,6 +43,7 @@ import com.quietpanel.app.data.DataSource
 import com.quietpanel.app.data.PanelPrefs
 import com.quietpanel.app.data.PanelRepository
 import com.quietpanel.app.data.PanelSummary
+import com.quietpanel.app.data.PanelUpdater
 import com.quietpanel.app.data.SmartDevice
 import com.quietpanel.app.databinding.ActivityMainBinding
 import com.quietpanel.app.sensor.AmbientBrightnessController
@@ -52,6 +53,7 @@ import com.quietpanel.app.ui.ClockWeatherController
 import com.quietpanel.app.ui.ControlsDialog
 import com.quietpanel.app.ui.DisplayProfileManager
 import com.quietpanel.app.ui.HealthDialog
+import com.quietpanel.app.ui.PinPadDialog
 import com.quietpanel.app.ui.SettingsDialog
 import com.quietpanel.app.ui.SetupDialog
 import com.quietpanel.app.ui.ShoppingDialog
@@ -92,9 +94,18 @@ class MainActivity : AppCompatActivity() {
     private lateinit var voice: VoiceController
     private lateinit var leaving: LeavingRoutine
     private lateinit var location: LocationHelper
+    private lateinit var updater: PanelUpdater
     private var lastAnnounceId: String = ""
     private var lastLocationMs: Long = 0L
+    private var lastRemotePrefsFetchMs: Long = 0L
+    private var settingsUnlockedUntilMs: Long = 0L
     private var permissionsAsked = false
+
+    private val updateStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            syncUpdateCard()
+        }
+    }
 
     private val slideshowHudHideRunnable = Runnable { hideSlideshowHud() }
     private val slideshowFlashHideRunnable = Runnable { fadeOutSlideshowNavFlash() }
@@ -156,6 +167,17 @@ class MainActivity : AppCompatActivity() {
 
         prefs = PanelPrefs(this)
         repository = PanelRepository(this, prefs)
+        updater = PanelUpdater(this, prefs, repository) { syncUpdateCard() }
+        if (prefs.lastInstalledVersionCode != repository.appVersionCode) {
+            repository.clearCachedUpdates()
+            prefs.pendingUpdateNeedsTap = false
+            prefs.pendingUpdateVersion = ""
+            prefs.pendingUpdateCode = 0
+            prefs.lastInstalledVersionCode = repository.appVersionCode
+            prefs.lastInstalledVersionName = repository.appVersion
+        } else if (!prefs.pendingUpdateNeedsTap) {
+            repository.clearCachedUpdates()
+        }
         CrashReporter.sendPending(repository, prefs)
         uiController = ClockWeatherController(
             context = this,
@@ -339,12 +361,39 @@ class MainActivity : AppCompatActivity() {
         })
         binding.transitChip.setOnClickListener { transitStop = ""; showTransitManual(refetch = true) }
 
+        binding.btnUpdateInstall.setOnClickListener { v ->
+            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            val ver = prefs.pendingUpdateVersion.ifBlank { currentSummary?.latestVersion.orEmpty() }
+            val code = if (prefs.pendingUpdateCode > 0) prefs.pendingUpdateCode else (currentSummary?.latestCode ?: 0)
+            updater.installCachedOrDownload(
+                expectedVersion = ver,
+                expectedCode = code,
+                onProgress = { msg -> Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() },
+                onError = { err -> Toast.makeText(this, err, Toast.LENGTH_LONG).show() }
+            )
+        }
+        binding.btnUpdateDismiss.setOnClickListener { v ->
+            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            prefs.pendingUpdateDismissedAtMs = System.currentTimeMillis()
+            syncUpdateCard()
+        }
+
+        ContextCompat.registerReceiver(
+            this,
+            updateStateReceiver,
+            IntentFilter(UpdateResultReceiver.ACTION_UPDATE_STATE_CHANGED),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+
         applyOrientation()
-        if (!prefs.setupDone) mainHandler.postDelayed({ openSetup() }, 800L)
+        if (!prefs.setupDone && (!isSettingsLocked() || prefs.serverUrl.isBlank())) {
+            mainHandler.postDelayed({ openSetup() }, 800L)
+        }
         repository.loadCachedPolaris()?.let {
             currentSummary = it
             uiController.bindSummary(it)
         }
+        syncUpdateCard()
     }
 
     override fun onResume() {
@@ -365,6 +414,12 @@ class MainActivity : AppCompatActivity() {
         if (prefs.serverUrl.isNotBlank() && transitData == null && !transitFetching) {
             fetchTransitBackground()
         }
+        syncUpdateCard()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        settingsUnlockedUntilMs = 0L
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
@@ -502,6 +557,48 @@ class MainActivity : AppCompatActivity() {
             }
         }
         voice.updateMicButton()
+        if (sum.updateChannel.isNotBlank()) prefs.updateChannel = sum.updateChannel
+        updater.maybeAutoUpdate(sum, System.currentTimeMillis() - lastTouchMs) { msg ->
+            mainHandler.post { Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() }
+        }
+        syncUpdateCard()
+    }
+
+    private fun syncRemotePrefsIfDue() {
+        val now = System.currentTimeMillis()
+        if (lastRemotePrefsFetchMs > 0L && now - lastRemotePrefsFetchMs < 30 * 60_000L) return
+        lastRemotePrefsFetchMs = now
+        repository.getDevicePrefsAsync { remote ->
+            if (remote == null) return@getDevicePrefsAsync
+            val rev = remote.optInt("remote_rev", -1)
+            if (rev == prefs.remoteRev) return@getDevicePrefsAsync
+            mainHandler.post {
+                if (remote.has("settings_lock")) {
+                    prefs.settingsLockRemote = remote.optBoolean("settings_lock", prefs.settingsLockRemote)
+                }
+                if (remote.has("auto_update")) {
+                    prefs.autoUpdatePolicy = remote.optString("auto_update", prefs.autoUpdatePolicy)
+                }
+                val urlsArr = remote.optJSONArray("server_urls")
+                if (urlsArr != null) {
+                    val list = mutableListOf<String>()
+                    for (i in 0 until urlsArr.length()) {
+                        val u = urlsArr.optString(i, "").trim().trimEnd('/')
+                        if (u.isNotBlank()) list.add(u)
+                    }
+                    prefs.remoteServerUrls = list
+                    val first = list.firstOrNull()
+                    if (!first.isNullOrBlank() && !first.equals(prefs.serverUrl, ignoreCase = true)) {
+                        repository.checkUrlReachableAsync(first) { reachable ->
+                            if (reachable) {
+                                mainHandler.post { prefs.serverUrl = first }
+                            }
+                        }
+                    }
+                }
+                if (rev >= 0) prefs.remoteRev = rev
+            }
+        }
     }
 
     private fun refreshSummary() {
@@ -515,7 +612,10 @@ class MainActivity : AppCompatActivity() {
                     currentSummary = sum
                     brightnessController.updateHubLux(sum.hubLux)
                     uiController.bindSummary(sum)
-                    if (sum.source == DataSource.POLARIS) handleV2(sum)
+                    if (sum.source == DataSource.POLARIS) {
+                        handleV2(sum)
+                        syncRemotePrefsIfDue()
+                    }
                 }
                 updateTopBadges(outcome.errorMessage)
             }
@@ -575,6 +675,25 @@ class MainActivity : AppCompatActivity() {
             onToggleOrientation = { toggleOrientation() },
             onOpenSettings = { openSettings() },
             onInstallUpdate = { downloadAndInstallUpdate() },
+            isSettingsLocked = isSettingsLocked(),
+            onRequestSettingsUnlock = { requestSettingsUnlock() },
+            onDismissed = { onDialogClosed() }
+        ).show()
+    }
+
+    private fun isSettingsLocked(): Boolean =
+        (!prefs.isDev || prefs.settingsLockRemote) && System.currentTimeMillis() >= settingsUnlockedUntilMs
+
+    private fun requestSettingsUnlock() {
+        onDialogOpened()
+        PinPadDialog(
+            context = this,
+            prefs = prefs,
+            onUnlocked = {
+                onDialogClosed()
+                settingsUnlockedUntilMs = System.currentTimeMillis() + 10 * 60_000L
+                openSettings()
+            },
             onDismissed = { onDialogClosed() }
         ).show()
     }
@@ -603,6 +722,8 @@ class MainActivity : AppCompatActivity() {
             voiceStatus = voice.localStatus,
             onRunSetup = { openSetup() },
             latestVersion = currentSummary?.latestVersion.orEmpty(),
+            latestCode = currentSummary?.latestCode ?: 0,
+            updateChannel = currentSummary?.updateChannel.orEmpty(),
             onInstallUpdate = { downloadAndInstallUpdate() },
             actions = currentSummary?.actions.orEmpty(),
             onDismissed = { onDialogClosed() }
@@ -1019,6 +1140,7 @@ class MainActivity : AppCompatActivity() {
         binding.slideshowOverlay.visibility = View.VISIBLE
         binding.slideshowOverlay.animate().alpha(1f).setDuration(350L).start()
         slideshowActive = true
+        syncUpdateCard()
         mainHandler.removeCallbacks(slideshowHintHideRunnable)
         binding.slideshowHint.animate().cancel()
         binding.slideshowHint.visibility = View.VISIBLE
@@ -1043,44 +1165,44 @@ class MainActivity : AppCompatActivity() {
         lastTouchMs = System.currentTimeMillis()
         binding.slideshowWebView.loadUrl("about:blank")
         binding.slideshowWebView.onPause()
+        syncUpdateCard()
     }
 
     private fun syncWakeOverride() {
         brightnessController.setForceWake(isDialogOpen || isVoiceRinging)
     }
 
+    private fun syncUpdateCard() {
+        val ver = prefs.pendingUpdateVersion.ifBlank { currentSummary?.latestVersion.orEmpty() }
+        val code = if (prefs.pendingUpdateCode > 0) prefs.pendingUpdateCode else (currentSummary?.latestCode ?: 0)
+        val dismissedRecently = System.currentTimeMillis() - prefs.pendingUpdateDismissedAtMs < 3600_000L
+        val available = ver.isNotBlank() && repository.isUpdateAvailable(ver, code)
+        if (prefs.pendingUpdateNeedsTap && available && !isSlideshowActive && !dismissedRecently) {
+            binding.updateReadyText.text = "Update ready — v$ver"
+            binding.updateReadyCard.visibility = View.VISIBLE
+        } else {
+            binding.updateReadyCard.visibility = View.GONE
+        }
+    }
+
     private fun downloadAndInstallUpdate() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
-            Toast.makeText(this, "Allow installing updates from Quiet Panel, then tap Update again", Toast.LENGTH_LONG).show()
-            try {
-                startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
-            } catch (_: Exception) {
-            }
-            return
-        }
-        Toast.makeText(this, "Downloading Quiet Panel update…", Toast.LENGTH_SHORT).show()
-        repository.downloadApkAsync { file, err ->
-            mainHandler.post {
-                if (file == null) {
-                    Toast.makeText(this, "Update failed: ${err ?: "download error"}", Toast.LENGTH_LONG).show()
-                    return@post
-                }
-                try {
-                    val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
-                    val intent = Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(uri, "application/vnd.android.package-archive")
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                    startActivity(intent)
-                } catch (e: Exception) {
-                    Toast.makeText(this, "Install failed: ${e.message ?: "unable to launch installer"}", Toast.LENGTH_LONG).show()
-                }
-            }
-        }
+        val ver = currentSummary?.latestVersion.orEmpty()
+        val code = currentSummary?.latestCode ?: 0
+        updater.startManualUpdate(
+            expectedVersion = ver,
+            expectedCode = code,
+            onProgress = { msg -> Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() },
+            onError = { err -> Toast.makeText(this, err, Toast.LENGTH_LONG).show() }
+        )
     }
 
     override fun onDestroy() {
         mainHandler.removeCallbacksAndMessages(null)
+        try {
+            unregisterReceiver(updateStateReceiver)
+        } catch (_: Exception) {
+        }
+        updater.shutdown()
         voice.shutdown()
         repository.shutdown()
         binding.slideshowWebView.loadUrl("about:blank")

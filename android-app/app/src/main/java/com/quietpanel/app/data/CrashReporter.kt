@@ -2,11 +2,13 @@ package com.quietpanel.app.data
 
 import android.content.Context
 import android.util.Log
+import org.json.JSONArray
 import org.json.JSONObject
 
 object CrashReporter {
     private const val PREF_NAME = "qp_crash"
     private const val KEY_PENDING = "pending"
+    private const val KEY_EVENTS = "pending_events"
     private var appContext: Context? = null
     private var installed = false
 
@@ -33,19 +35,76 @@ object CrashReporter {
         }
     }
 
+    fun report(tag: String, message: String, repository: PanelRepository? = null) {
+        val payload = JSONObject()
+            .put("ts", System.currentTimeMillis())
+            .put("thread", tag)
+            .put("stack", "[$tag] $message".take(2000))
+        if (repository != null) {
+            repository.postCrashAsync(payload) { ok ->
+                if (!ok) queueEvent(payload)
+            }
+        } else {
+            queueEvent(payload)
+        }
+    }
+
+    private fun queueEvent(payload: JSONObject) {
+        val ctx = appContext ?: return
+        try {
+            val sp = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            val arr = try {
+                JSONArray(sp.getString(KEY_EVENTS, "[]") ?: "[]")
+            } catch (_: Exception) {
+                JSONArray()
+            }
+            val bounded = JSONArray()
+            val start = (arr.length() - 19).coerceAtLeast(0)
+            for (i in start until arr.length()) {
+                bounded.put(arr.opt(i))
+            }
+            bounded.put(payload)
+            sp.edit().putString(KEY_EVENTS, bounded.toString()).apply()
+        } catch (_: Exception) {
+        }
+    }
+
     fun sendPending(repository: PanelRepository, prefs: PanelPrefs) {
         val ctx = appContext ?: return
         val sp = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        val raw = sp.getString(KEY_PENDING, null) ?: return
-        val json = try {
-            JSONObject(raw)
+        val raw = sp.getString(KEY_PENDING, null)
+        if (raw != null) {
+            val json = try {
+                JSONObject(raw)
+            } catch (_: Exception) {
+                sp.edit().remove(KEY_PENDING).apply()
+                null
+            }
+            if (json != null) {
+                repository.postCrashAsync(json) { ok ->
+                    if (ok) {
+                        sp.edit().remove(KEY_PENDING).apply()
+                    }
+                }
+            }
+        }
+
+        val eventsRaw = sp.getString(KEY_EVENTS, null) ?: return
+        val arr = try {
+            JSONArray(eventsRaw)
         } catch (_: Exception) {
-            sp.edit().remove(KEY_PENDING).apply()
+            sp.edit().remove(KEY_EVENTS).apply()
             return
         }
-        repository.postCrashAsync(json) { ok ->
-            if (ok) {
-                sp.edit().remove(KEY_PENDING).apply()
+        if (arr.length() == 0) {
+            sp.edit().remove(KEY_EVENTS).apply()
+            return
+        }
+        sp.edit().remove(KEY_EVENTS).apply()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            repository.postCrashAsync(item) { ok ->
+                if (!ok) queueEvent(item)
             }
         }
     }

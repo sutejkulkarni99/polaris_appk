@@ -356,4 +356,124 @@ class PanelPrefs(context: Context) {
     var offlineShoppingQueueJson: String
         get() = prefs.getString("offline_shopping_queue", "[]") ?: "[]"
         set(v) = prefs.edit().putString("offline_shopping_queue", v).apply()
+
+    // ---- v4.0.1: failover URLs, remote config, PIN lock, OTA updates ----
+    var remoteServerUrls: List<String>
+        get() {
+            val raw = prefs.getString("remote_server_urls", "[]") ?: "[]"
+            return try {
+                val arr = JSONArray(raw)
+                val out = mutableListOf<String>()
+                for (i in 0 until arr.length()) {
+                    val s = arr.optString(i, "").trim().trimEnd('/')
+                    if (s.isNotBlank()) out.add(s)
+                }
+                out
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+        set(v) {
+            val arr = JSONArray()
+            v.map { it.trim().trimEnd('/') }.filter { it.isNotBlank() }.distinct().forEach { arr.put(it) }
+            prefs.edit().putString("remote_server_urls", arr.toString()).apply()
+        }
+
+    var lastGoodUrl: String
+        get() = prefs.getString("last_good_url", "")?.trim()?.trimEnd('/') ?: ""
+        set(v) = prefs.edit().putString("last_good_url", v.trim().trimEnd('/')).apply()
+
+    fun candidateUrls(): List<String> {
+        val raw = mutableListOf<String>()
+        raw.add(serverUrl)
+        raw.add(lastGoodUrl)
+        raw.addAll(remoteServerUrls)
+        raw.addAll(BUILTIN_URLS)
+        return raw.map { it.trim().trimEnd('/') }.filter { it.isNotBlank() }.distinct()
+    }
+
+    var remoteRev: Int
+        get() = prefs.getInt("remote_rev", -1)
+        set(v) = prefs.edit().putInt("remote_rev", v).apply()
+
+    var settingsLockRemote: Boolean
+        get() = prefs.getBoolean("settings_lock_remote", false)
+        set(v) = prefs.edit().putBoolean("settings_lock_remote", v).apply()
+
+    var autoUpdatePolicy: String
+        get() = when (prefs.getString("auto_update_policy", "auto")?.trim()?.lowercase()) {
+            "ask" -> "ask"
+            "off" -> "off"
+            else -> "auto"
+        }
+        set(v) {
+            val normalized = when (v.trim().lowercase()) {
+                "ask" -> "ask"
+                "off" -> "off"
+                else -> "auto"
+            }
+            prefs.edit().putString("auto_update_policy", normalized).apply()
+        }
+
+    var settingsPin: String
+        get() = (prefs.getString("settings_pin", "2580") ?: "2580").let {
+            if (it.length == 4 && it.all { ch -> ch.isDigit() }) it else "2580"
+        }
+        set(v) {
+            val clean = v.trim()
+            if (clean.length == 4 && clean.all { ch -> ch.isDigit() }) {
+                prefs.edit().putString("settings_pin", clean).apply()
+            }
+        }
+
+    var pinLockoutUntilMs: Long
+        get() = prefs.getLong("pin_lockout_until_ms", 0L)
+        set(v) = prefs.edit().putLong("pin_lockout_until_ms", v).apply()
+
+    var pinFailCount: Int
+        get() = prefs.getInt("pin_fail_count", 0).coerceAtLeast(0)
+        set(v) = prefs.edit().putInt("pin_fail_count", v.coerceAtLeast(0)).apply()
+
+    var lastUpdateAttemptMs: Long
+        get() = prefs.getLong("last_update_attempt_ms", 0L)
+        set(v) = prefs.edit().putLong("last_update_attempt_ms", v).apply()
+
+    var lastDevAttemptCode: Int
+        get() = prefs.getInt("last_dev_attempt_code", 0)
+        set(v) = prefs.edit().putInt("last_dev_attempt_code", v).apply()
+
+    var lastInstalledVersionCode: Long
+        get() = prefs.getLong("last_installed_version_code", 0L)
+        set(v) = prefs.edit().putLong("last_installed_version_code", v).apply()
+
+    var lastInstalledVersionName: String
+        get() = prefs.getString("last_installed_version_name", "") ?: ""
+        set(v) = prefs.edit().putString("last_installed_version_name", v).apply()
+
+    var updateChannel: String
+        get() = if (prefs.getString("update_channel", "stable") == "dev") "dev" else "stable"
+        set(v) = prefs.edit().putString("update_channel", if (v.trim().lowercase() == "dev") "dev" else "stable").apply()
+
+    var pendingUpdateVersion: String
+        get() = prefs.getString("pending_update_version", "") ?: ""
+        set(v) = prefs.edit().putString("pending_update_version", v.trim()).apply()
+
+    var pendingUpdateCode: Int
+        get() = prefs.getInt("pending_update_code", 0)
+        set(v) = prefs.edit().putInt("pending_update_code", v).apply()
+
+    var pendingUpdateNeedsTap: Boolean
+        get() = prefs.getBoolean("pending_update_needs_tap", false)
+        set(v) = prefs.edit().putBoolean("pending_update_needs_tap", v).apply()
+
+    var pendingUpdateDismissedAtMs: Long
+        get() = prefs.getLong("pending_update_dismissed_at_ms", 0L)
+        set(v) = prefs.edit().putLong("pending_update_dismissed_at_ms", v).apply()
+
+    companion object {
+        val BUILTIN_URLS = listOf(
+            "http://ip-100-64-90-163.taild87668.ts.net:3030",
+            "http://100.116.47.43:3030"
+        )
+    }
 }

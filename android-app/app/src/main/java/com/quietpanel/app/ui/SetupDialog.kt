@@ -79,7 +79,7 @@ class SetupDialog(
         var selectedLang = prefs.language
         var selectedMode = prefs.mode
         var selectedDisplayMode = prefs.displayMode
-        var serverUrl = prefs.serverUrl
+        var serverUrl = prefs.serverUrl.ifBlank { PanelPrefs.BUILTIN_URLS.first() }
         var deviceId = if (prefs.deviceId == "panel") "" else prefs.deviceId
         var room = prefs.room
         val (gb, is64) = deviceInfo()
@@ -175,8 +175,8 @@ class SetupDialog(
             val snapshot = PanelRepository.ConnectionSnapshot(
                 serverUrl = cleanUrl,
                 deviceId = deviceId.ifBlank { "panel" },
-                lat = posLat,
-                lon = posLon,
+                lat = posLat?.toString().orEmpty(),
+                lon = posLon?.toString().orEmpty(),
                 useLocation = (posLat != null && posLon != null)
             )
             transitLoaded = false

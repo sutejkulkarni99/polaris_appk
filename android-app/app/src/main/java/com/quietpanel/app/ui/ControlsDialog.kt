@@ -1,11 +1,15 @@
 package com.quietpanel.app.ui
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Typeface
+import android.os.Handler
+import android.os.Looper
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.View
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -35,6 +39,8 @@ class ControlsDialog(
     private val onToggleOrientation: () -> Unit,
     private val onOpenSettings: () -> Unit,
     private val onInstallUpdate: () -> Unit = {},
+    private val isSettingsLocked: Boolean = false,
+    private val onRequestSettingsUnlock: () -> Unit = {},
     private val onDismissed: () -> Unit = {}
 ) {
     private data class BentoTile(
@@ -49,16 +55,22 @@ class ControlsDialog(
     private fun dp(v: Int): Int = PanelSheet.dp(context, v)
     private fun col(id: Int): Int = ContextCompat.getColor(context, id)
 
+    @SuppressLint("ClickableViewAccessibility")
     fun show() {
         val prefs = PanelPrefs(context)
         val panelTag = DisplayProfileManager.resolvePanelType(
             context,
             DisplayProfileManager.DisplayMode.fromKey(prefs.displayMode)
         ).name
+        val holdHandler = Handler(Looper.getMainLooper())
+        lateinit var holdRunnable: Runnable
         val sheet = PanelSheet.create(
             context = context,
             autoCloseMs = 25_000L,
-            onDismissed = onDismissed
+            onDismissed = {
+                holdHandler.removeCallbacksAndMessages(null)
+                onDismissed()
+            }
         )
 
         val verText = if (repository.appVersion.isNotBlank()) "v${repository.appVersion}" else "Panel"
@@ -69,8 +81,34 @@ class ControlsDialog(
         }
 
         val settingsBtn = PanelSheet.iconButton(context, R.drawable.ic_settings, context.getString(R.string.title_settings)) {
-            sheet.dismiss()
-            onOpenSettings()
+            if (!isSettingsLocked) {
+                sheet.dismiss()
+                onOpenSettings()
+            }
+        }
+        if (isSettingsLocked) {
+            holdRunnable = Runnable {
+                if (sheet.dialog.isShowing) {
+                    settingsBtn.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    sheet.dismiss()
+                    onRequestSettingsUnlock()
+                }
+            }
+            settingsBtn.setOnTouchListener { _, ev ->
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        sheet.armAutoClose()
+                        holdHandler.removeCallbacks(holdRunnable)
+                        holdHandler.postDelayed(holdRunnable, 3000L)
+                        true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        holdHandler.removeCallbacks(holdRunnable)
+                        true
+                    }
+                    else -> false
+                }
+            }
         }
 
         sheet.setHeader(
@@ -83,7 +121,7 @@ class ControlsDialog(
             )
         )
 
-        if (currentSummary != null && repository.isUpdateAvailable(currentSummary.latestVersion)) {
+        if (currentSummary != null && repository.isUpdateAvailable(currentSummary.latestVersion, currentSummary.latestCode)) {
             val updatePill = PanelSheet.pill(
                 context = context,
                 label = "⬇ Update v${currentSummary.latestVersion}",

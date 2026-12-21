@@ -266,7 +266,15 @@ class HealthDialog(
             text = "Panel: ${resolvedType.name} (${prefs.displayMode}) · ${detected.reason}"
             textSize = 11.5f
             setTextColor(col(R.color.fg_muted))
-            setPadding(0, dp(4), 0, dp(8))
+            setPadding(0, dp(4), 0, dp(2))
+        })
+        val ch = summary?.updateChannel?.ifBlank { prefs.updateChannel } ?: prefs.updateChannel
+        diagCard.addView(TextView(context).apply {
+            text = if (ch.equals("dev", ignoreCase = true)) "Updates: test channel" else "Updates: stable"
+            textSize = 11.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(col(R.color.fg_muted))
+            setPadding(0, 0, 0, dp(8))
         })
 
         val rmsRow = LinearLayout(context).apply {

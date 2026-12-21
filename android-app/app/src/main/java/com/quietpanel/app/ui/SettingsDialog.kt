@@ -33,6 +33,8 @@ class SettingsDialog(
     private val voiceStatus: String = "",
     private val onRunSetup: () -> Unit = {},
     private val latestVersion: String = "",
+    private val latestCode: Int = 0,
+    private val updateChannel: String = "stable",
     private val onInstallUpdate: () -> Unit = {},
     private val actions: List<PanelAction> = emptyList(),
     private val onDismissed: () -> Unit = {},
@@ -71,7 +73,7 @@ class SettingsDialog(
             )
         )
 
-        if (repository.isUpdateAvailable(latestVersion)) {
+        if (repository.isUpdateAvailable(latestVersion, latestCode)) {
             sheet.container.addView(
                 PanelSheet.pill(context, "⬇ Install update v$latestVersion ›", active = true) {
                     saved = true
@@ -442,10 +444,45 @@ class SettingsDialog(
         }
         val swBoot = sw("Launch on boot", prefs.autoStartOnBoot)
         val swTelemetry = sw("Report battery & lux telemetry", prefs.telemetryEnabled)
+        val channelText = if (updateChannel.equals("dev", ignoreCase = true) || prefs.updateChannel == "dev") {
+            "Updates: test channel"
+        } else {
+            "Updates: stable"
+        }
+        val channelRow = TextView(context).apply {
+            text = channelText
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setTextColor(col(R.color.fg_muted))
+            setPadding(0, dp(4), 0, dp(6))
+        }
+        val pinLabel = TextView(context).apply {
+            text = "Settings unlock PIN (4 digits)"
+            textSize = 12f
+            setTextColor(col(R.color.fg_muted))
+            setPadding(0, dp(6), 0, dp(4))
+        }
+        val editPin = EditText(context).apply {
+            setText(prefs.settingsPin)
+            hint = "2580"
+            textSize = 13f
+            typeface = Typeface.MONOSPACE
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setTextColor(col(R.color.fg_primary))
+            setHintTextColor(col(R.color.fg_muted))
+            setBackgroundResource(R.drawable.bg_dialog_input)
+            setPadding(dp(10), 0, dp(10), 0)
+            filters = arrayOf(android.text.InputFilter.LengthFilter(4))
+            layoutParams = LinearLayout.LayoutParams(dp(110), dp(38))
+        }
         secServer.addView(swOpenMeteo)
         secServer.addView(deviceRow)
+        secServer.addView(channelRow)
         secServer.addView(swBoot)
         secServer.addView(swTelemetry)
+        secServer.addView(pinLabel)
+        secServer.addView(editPin)
         sheet.container.addView(secServer)
 
         val modePill = PanelSheet.pill(context, "Mode: Developer ⇄ Everyday", active = false) {
@@ -527,6 +564,10 @@ class SettingsDialog(
             prefs.fallbackOpenMeteo = swOpenMeteo.isChecked
             prefs.autoStartOnBoot = swBoot.isChecked
             prefs.telemetryEnabled = swTelemetry.isChecked
+            val newPin = editPin.text.toString().trim()
+            if (newPin.length == 4 && newPin.all { it.isDigit() }) {
+                prefs.settingsPin = newPin
+            }
 
             if (paceChanged || langChanged || leaveChanged) {
                 repository.setDevicePrefsAsync(

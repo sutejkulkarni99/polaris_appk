@@ -10,6 +10,9 @@
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="false">localhost</domain>
         <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">100.116.47.43</domain>
+        <domain includeSubdomains="false">100.64.90.163</domain>
+        <domain includeSubdomains="true">ts.net</domain>
         <domain includeSubdomains="true">local</domain>
         <domain includeSubdomains="true">lan</domain>
         <domain includeSubdomains="true">home.arpa</domain>

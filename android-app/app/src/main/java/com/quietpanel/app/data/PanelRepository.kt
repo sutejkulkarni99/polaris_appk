@@ -2,6 +2,7 @@ package com.quietpanel.app.data
 
 import android.content.Context
 import android.content.pm.PackageManager
+import android.content.pm.SigningInfo
 import android.util.Base64
 import android.util.Log
 import okhttp3.MediaType.Companion.toMediaType
@@ -10,7 +11,10 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.net.URLEncoder
+import java.net.UnknownServiceException
+import java.security.MessageDigest
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -30,11 +34,15 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
     private val voiceExecutor = Executors.newSingleThreadExecutor()
     private val transitExecutor = Executors.newSingleThreadExecutor()
     private val slowClient = client.newBuilder().readTimeout(90, TimeUnit.SECONDS).writeTimeout(30, TimeUnit.SECONDS).build()
+    private val failoverClient = client.newBuilder().connectTimeout(5, TimeUnit.SECONDS).build()
     private val geoClient = client.newBuilder().callTimeout(4, TimeUnit.SECONDS).readTimeout(4, TimeUnit.SECONDS).build()
     private val cacheDir: File = context.cacheDir
     val appVersion: String = try {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: ""
     } catch (_: Exception) { "" }
+    val appVersionCode: Long = try {
+        context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode
+    } catch (_: Exception) { 0L }
 
     private fun enc(v: String): String = URLEncoder.encode(v, "UTF-8")
 
@@ -55,56 +63,76 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
 
     fun fetchSummaryAsync(callback: (FetchOutcome) -> Unit) {
         ioExecutor.execute {
-            val baseUrl = normalizeUrl(prefs.serverUrl)
-            if (baseUrl.isNotEmpty()) {
+            val candidates = prefs.candidateUrls().map { normalizeUrl(it) }.filter { it.isNotEmpty() }.distinct()
+            if (candidates.isNotEmpty()) {
                 val start = System.currentTimeMillis()
-                try {
-                    val req = Request.Builder()
-                        .url("$baseUrl/api/panel/summary" + summaryQuery())
-                        .header("Cache-Control", "no-store")
-                        .build()
-                    client.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
-                        val body = resp.body?.string().orEmpty()
-                        var parsed = PanelJsonParser.parsePolarisSummary(body)
-                        val pLat = if (prefs.useLocation) prefs.lastLat.toDoubleOrNull() else null
-                        val pLon = if (prefs.useLocation) prefs.lastLon.toDoubleOrNull() else null
-                        if (pLat != null && pLon != null) {
-                            val wxLat = parsed.weather?.latitude
-                            val wxLon = parsed.weather?.longitude
-                            val wxMismatch = wxLat == null || wxLon == null ||
-                                com.quietpanel.app.voice.LocationHelper.distanceMeters(pLat, pLon, wxLat, wxLon) > 3000.0
-                            val cityStuck = parsed.city.equals("Local", true) ||
-                                (parsed.city.equals("Munich", true) &&
-                                    com.quietpanel.app.voice.LocationHelper.distanceMeters(pLat, pLon, 48.137, 11.575) > 3000.0)
-                            if (wxMismatch || cityStuck) {
-                                val localCity = resolveLocalitySync(pLat, pLon)
-                                val localWx = if (wxMismatch) fetchOpenMeteoCoordsSync(pLat, pLon) else null
-                                parsed = parsed.copy(
-                                    city = localCity.ifBlank { parsed.city },
-                                    weather = localWx ?: parsed.weather
-                                )
+                val primaryUrl = normalizeUrl(prefs.serverUrl)
+                var lastErr = "Polaris unreachable"
+                var httpFailed = false
+                for ((idx, baseUrl) in candidates.withIndex()) {
+                    try {
+                        val httpClient = if (idx == 0) client else failoverClient
+                        val req = Request.Builder()
+                            .url("$baseUrl/api/panel/summary" + summaryQuery())
+                            .header("Cache-Control", "no-store")
+                            .build()
+                        httpClient.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) {
+                                lastErr = "HTTP ${resp.code}"
+                                httpFailed = true
+                                return@use
                             }
-                        }
-                        prefs.cachedPolarisJson = body
-                        prefs.cachedPolarisTs = System.currentTimeMillis()
-                        callback(FetchOutcome(parsed, null, System.currentTimeMillis() - start))
-                        return@execute
-                    }
-                } catch (e: Exception) {
-                    // Fall through to Open-Meteo or cache if Polaris over Tailscale is unreachable
-                    val polErr = e.message ?: "Polaris unreachable"
-                    if (prefs.fallbackOpenMeteo) {
-                        val meteo = fetchOpenMeteoSync()
-                        if (meteo != null) {
-                            callback(FetchOutcome(meteo, "Polaris offline · using Open-Meteo ($polErr)"))
+                            val body = resp.body?.string().orEmpty()
+                            var parsed = PanelJsonParser.parsePolarisSummary(body)
+                            val pLat = if (prefs.useLocation) prefs.lastLat.toDoubleOrNull() else null
+                            val pLon = if (prefs.useLocation) prefs.lastLon.toDoubleOrNull() else null
+                            if (pLat != null && pLon != null) {
+                                val wxLat = parsed.weather?.latitude
+                                val wxLon = parsed.weather?.longitude
+                                val wxMismatch = wxLat == null || wxLon == null ||
+                                    com.quietpanel.app.voice.LocationHelper.distanceMeters(pLat, pLon, wxLat, wxLon) > 3000.0
+                                val cityStuck = parsed.city.equals("Local", true) ||
+                                    (parsed.city.equals("Munich", true) &&
+                                        com.quietpanel.app.voice.LocationHelper.distanceMeters(pLat, pLon, 48.137, 11.575) > 3000.0)
+                                if (wxMismatch || cityStuck) {
+                                    val localCity = resolveLocalitySync(pLat, pLon)
+                                    val localWx = if (wxMismatch) fetchOpenMeteoCoordsSync(pLat, pLon) else null
+                                    parsed = parsed.copy(
+                                        city = localCity.ifBlank { parsed.city },
+                                        weather = localWx ?: parsed.weather
+                                    )
+                                }
+                            }
+                            prefs.lastGoodUrl = baseUrl
+                            if (baseUrl != primaryUrl) {
+                                prefs.serverUrl = baseUrl
+                                CrashReporter.report("url_failover", "url failover → $baseUrl", this)
+                            }
+                            prefs.cachedPolarisJson = body
+                            prefs.cachedPolarisTs = System.currentTimeMillis()
+                            callback(FetchOutcome(parsed, null, System.currentTimeMillis() - start))
                             return@execute
                         }
+                        if (httpFailed) break
+                    } catch (e: IOException) {
+                        lastErr = e.message ?: e.javaClass.simpleName
+                        continue
+                    } catch (e: Exception) {
+                        lastErr = e.message ?: "Polaris unreachable"
+                        break
                     }
-                    val cached = loadCachedPolaris()
-                    callback(FetchOutcome(cached, "Offline · $polErr"))
-                    return@execute
                 }
+                // Fall through to Open-Meteo or cache if Polaris over Tailscale is unreachable
+                if (prefs.fallbackOpenMeteo) {
+                    val meteo = fetchOpenMeteoSync()
+                    if (meteo != null) {
+                        callback(FetchOutcome(meteo, "Polaris offline · using Open-Meteo ($lastErr)"))
+                        return@execute
+                    }
+                }
+                val cached = loadCachedPolaris()
+                callback(FetchOutcome(cached, "Offline · $lastErr"))
+                return@execute
             }
 
             // Standalone mode (no Polaris URL configured)
@@ -139,6 +167,13 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
                     val parsed = PanelJsonParser.parsePolarisSummary(body)
                     val ms = System.currentTimeMillis() - start
                     callback(true, "Connected in ${ms}ms · ${parsed.city}")
+                }
+            } catch (e: UnknownServiceException) {
+                val msg = e.message.orEmpty()
+                if (msg.contains("CLEARTEXT", ignoreCase = true)) {
+                    callback(false, "This address needs HTTPS or a Tailscale address")
+                } else {
+                    callback(false, "Failed: ${e.javaClass.simpleName} · ${msg.ifBlank { "check Tailscale" }}")
                 }
             } catch (e: Exception) {
                 callback(false, "Failed: ${e.javaClass.simpleName} · ${e.message ?: "check Tailscale"}")
@@ -737,6 +772,62 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
     }
 
     /** Per-device preferences stored on Polaris (preferred stop, pins, walk times, pace, position, profile, room). */
+    fun getDevicePrefsAsync(callback: (JSONObject?) -> Unit) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        if (baseUrl.isEmpty()) { callback(null); return }
+        ioExecutor.execute {
+            try {
+                val req = Request.Builder()
+                    .url("$baseUrl/api/panel/device/prefs?device_id=" + enc(prefs.deviceId))
+                    .header("Cache-Control", "no-store")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val o = try { JSONObject(resp.body?.string().orEmpty()) } catch (_: Exception) { null }
+                    callback(if (resp.isSuccessful) o?.optJSONObject("prefs") else null)
+                }
+            } catch (_: Exception) { callback(null) }
+        }
+    }
+
+    fun checkUrlReachableAsync(rawUrl: String, callback: (Boolean) -> Unit) {
+        val url = normalizeUrl(rawUrl)
+        if (url.isEmpty()) { callback(false); return }
+        ioExecutor.execute {
+            callback(healthCheckUrlSync(url))
+        }
+    }
+
+    private fun healthCheckUrlSync(rawUrl: String): Boolean {
+        val url = normalizeUrl(rawUrl)
+        if (url.isEmpty()) return false
+        return try {
+            val req = Request.Builder()
+                .url("$url/api/health")
+                .header("Cache-Control", "no-store")
+                .build()
+            failoverClient.newCall(req).execute().use { resp -> resp.isSuccessful }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun fetchApkInfoAsync(callback: (JSONObject?) -> Unit) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        if (baseUrl.isEmpty()) { callback(null); return }
+        ioExecutor.execute {
+            try {
+                val req = Request.Builder()
+                    .url("$baseUrl/api/panel/apk/info?device_id=" + enc(prefs.deviceId))
+                    .header("Cache-Control", "no-store")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val o = try { JSONObject(resp.body?.string().orEmpty()) } catch (_: Exception) { null }
+                    callback(if (resp.isSuccessful) o else null)
+                }
+            } catch (_: Exception) { callback(null) }
+        }
+    }
+
     fun setDevicePrefsAsync(body: JSONObject, callback: (JSONObject?) -> Unit = {}) {
         val baseUrl = normalizeUrl(prefs.serverUrl)
         if (baseUrl.isEmpty()) { callback(null); return }
@@ -807,7 +898,10 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
         }
     }
 
-    fun isUpdateAvailable(latest: String): Boolean {
+    fun isUpdateAvailable(latest: String, latestCode: Int = 0): Boolean {
+        if (latestCode > 0 && appVersionCode > 0L) {
+            return latestCode.toLong() > appVersionCode
+        }
         val latestClean = latest.trim().trimStart('v', 'V')
         val currentClean = appVersion.trim().trimStart('v', 'V')
         if (latestClean.isEmpty() || currentClean.isEmpty()) return false
@@ -825,59 +919,155 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
         return false
     }
 
+    data class ApkDownloadResult(
+        val file: File? = null,
+        val error: String? = null,
+        val version: String = "",
+        val code: Int = 0
+    )
+
+    fun cachedApkFile(): File? {
+        val f = File(File(cacheDir, "updates"), "QuietPanel-update.apk")
+        return if (f.exists() && f.length() > 1_000_000L) f else null
+    }
+
+    fun clearCachedUpdates() {
+        try {
+            File(cacheDir, "updates").listFiles()?.forEach { it.delete() }
+        } catch (_: Exception) {}
+    }
+
+    private fun sha256Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { inp ->
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+                val n = inp.read(buf)
+                if (n <= 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun signingCertHashes(info: SigningInfo?): Set<String> {
+        if (info == null) return emptySet()
+        val sigs = if (info.hasMultipleSigners()) info.apkContentsSigners else info.signingCertificateHistory
+        if (sigs.isNullOrEmpty()) return emptySet()
+        val digest = MessageDigest.getInstance("SHA-256")
+        return sigs.map { sig ->
+            digest.reset()
+            digest.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
+        }.toSet()
+    }
+
     fun downloadApkAsync(callback: (File?, String?) -> Unit) {
+        downloadApkWithMetaAsync { res -> callback(res.file, res.error) }
+    }
+
+    fun downloadApkWithMetaAsync(callback: (ApkDownloadResult) -> Unit) {
         val baseUrl = normalizeUrl(prefs.serverUrl)
         if (baseUrl.isEmpty()) {
-            callback(null, "Polaris URL not configured")
+            callback(ApkDownloadResult(error = "Polaris URL not configured"))
             return
         }
         ioExecutor.execute {
             val updatesDir = File(cacheDir, "updates").apply { mkdirs() }
             updatesDir.listFiles()?.forEach { it.delete() }
+            val partFile = File(updatesDir, "QuietPanel-update.apk.part")
             val outFile = File(updatesDir, "QuietPanel-update.apk")
             try {
                 val dlClient = slowClient.newBuilder()
                     .readTimeout(180, TimeUnit.SECONDS)
                     .build()
                 val req = Request.Builder()
-                    .url("$baseUrl/api/panel/apk/latest")
+                    .url("$baseUrl/api/panel/apk/latest?device_id=" + enc(prefs.deviceId))
                     .build()
                 dlClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) {
-                        outFile.delete()
-                        callback(null, "HTTP ${resp.code}")
+                        partFile.delete()
+                        callback(ApkDownloadResult(error = "HTTP ${resp.code}"))
                         return@execute
                     }
+                    val expectedSha = resp.header("X-Sha256")?.trim()?.lowercase().orEmpty()
+                    val hdrVersion = resp.header("X-Version")?.trim().orEmpty()
+                    val hdrCode = resp.header("X-Code")?.trim()?.toIntOrNull() ?: 0
                     val stream = resp.body?.byteStream()
                     if (stream == null) {
-                        outFile.delete()
-                        callback(null, "Empty response")
+                        partFile.delete()
+                        callback(ApkDownloadResult(error = "Empty response"))
                         return@execute
                     }
                     stream.use { inp ->
-                        outFile.outputStream().use { out ->
+                        partFile.outputStream().use { out ->
                             inp.copyTo(out)
                         }
                     }
-                    if (outFile.length() <= 1_000_000L) {
-                        outFile.delete()
-                        callback(null, "Downloaded file is incomplete")
+                    if (partFile.length() <= 1_000_000L) {
+                        partFile.delete()
+                        callback(ApkDownloadResult(error = "Downloaded file is incomplete"))
                         return@execute
                     }
-                    val info = appContext.packageManager.getPackageArchiveInfo(
+                    if (!partFile.renameTo(outFile)) {
+                        partFile.copyTo(outFile, overwrite = true)
+                        partFile.delete()
+                    }
+
+                    // 1. SHA-256 check (if X-Sha256 header provided)
+                    if (expectedSha.isNotEmpty()) {
+                        val actualSha = sha256Hex(outFile).lowercase()
+                        if (actualSha != expectedSha) {
+                            outFile.delete()
+                            CrashReporter.report("ota_hash_mismatch", "expected=$expectedSha actual=$actualSha", this)
+                            callback(ApkDownloadResult(error = "Update checksum mismatch"))
+                            return@execute
+                        }
+                    }
+
+                    // 2. Package name check
+                    val pm = appContext.packageManager
+                    val archiveInfo = pm.getPackageArchiveInfo(
                         outFile.absolutePath,
                         PackageManager.GET_SIGNING_CERTIFICATES
                     )
-                    if (info == null || info.packageName != appContext.packageName) {
+                    if (archiveInfo == null || archiveInfo.packageName != appContext.packageName) {
                         outFile.delete()
-                        callback(null, "Update package verification failed")
+                        CrashReporter.report("ota_pkg_mismatch", "pkg=${archiveInfo?.packageName ?: "null"}", this)
+                        callback(ApkDownloadResult(error = "Update package mismatch"))
                         return@execute
                     }
-                    callback(outFile, null)
+
+                    // 3. Version code strictly newer check
+                    val archiveCode = archiveInfo.longVersionCode
+                    if (archiveCode <= appVersionCode) {
+                        outFile.delete()
+                        CrashReporter.report("ota_not_newer", "archive=$archiveCode installed=$appVersionCode", this)
+                        callback(ApkDownloadResult(error = "Update is not newer than installed version"))
+                        return@execute
+                    }
+
+                    // 4. Signing certificate SHA-256 check
+                    val installedInfo = pm.getPackageInfo(
+                        appContext.packageName,
+                        PackageManager.GET_SIGNING_CERTIFICATES
+                    )
+                    val installedHashes = signingCertHashes(installedInfo.signingInfo)
+                    val archiveHashes = signingCertHashes(archiveInfo.signingInfo)
+                    if (installedHashes.isEmpty() || archiveHashes.isEmpty() || installedHashes.intersect(archiveHashes).isEmpty()) {
+                        outFile.delete()
+                        CrashReporter.report("ota_sig_mismatch", "archiveCerts=${archiveHashes.size} installedCerts=${installedHashes.size}", this)
+                        callback(ApkDownloadResult(error = "Update signing certificate mismatch"))
+                        return@execute
+                    }
+
+                    val resolvedVersion = hdrVersion.ifBlank { archiveInfo.versionName ?: "" }
+                    val resolvedCode = if (hdrCode > 0) hdrCode else archiveCode.toInt()
+                    callback(ApkDownloadResult(file = outFile, version = resolvedVersion, code = resolvedCode))
                 }
             } catch (e: Exception) {
+                partFile.delete()
                 outFile.delete()
-                callback(null, e.message ?: "Download failed")
+                callback(ApkDownloadResult(error = e.message ?: "Download failed"))
             }
         }
     }
