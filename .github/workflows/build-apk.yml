@@ -38,11 +38,12 @@ jobs:
           rm -rf "$D/rescore" "$D/rnnlm"
           ls -la "$D"; du -sh "$D"
 
-      - name: Ensure debug.keystore exists
+      - name: Restore permanent signing key (GitHub secret)
+        env:
+          QP_KEYSTORE_B64: ${{ secrets.QP_DEBUG_KEYSTORE_B64 }}
         run: |
-          if [ ! -f android-app/app/debug.keystore ]; then
-            keytool -genkeypair -v -keystore android-app/app/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=QuietPanel,OU=Homelab,O=Polaris,L=Munich,ST=Bayern,C=DE"
-          fi
+          if [ -z "$QP_KEYSTORE_B64" ]; then echo "::error::secret QP_DEBUG_KEYSTORE_B64 missing - refusing to build with a random key"; exit 1; fi
+          echo "$QP_KEYSTORE_B64" | base64 -d > android-app/app/debug.keystore
 
       - name: Build Debug APK
         working-directory: android-app
