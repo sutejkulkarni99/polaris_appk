@@ -34,7 +34,8 @@ class VoskEngine(
     private val minConf: () -> Float,
     private val onWake: () -> Unit,
     private val onCommand: (String) -> Unit,
-    private val onWakeDetail: (JSONObject, ByteArray?) -> Unit = { _, _ -> }
+    private val onWakeDetail: (JSONObject, ByteArray?) -> Unit = { _, _ -> },
+    private val shouldCaptureAudio: () -> Boolean = { false }
 ) {
     private data class SensitivityProfile(
         val minRms: Double,
@@ -85,10 +86,13 @@ class VoskEngine(
     private var lastNearMissReportMs = 0L
 
     private var audioThread: Thread? = null
+    @Volatile private var activeRecord: AudioRecord? = null
 
     @Volatile var lastError: String? = null
         private set
     @Volatile var lastHeard: String = ""
+        private set
+    @Volatile var currentRms: Float = 0f
         private set
 
     val isRunning: Boolean get() = running
@@ -133,21 +137,33 @@ class VoskEngine(
         startCapture(m)
     }
 
-    /** Release the microphone. */
+    /** Release the microphone without blocking the UI thread. */
     fun stop() {
         wantRunning = false
         stopCapture()
     }
 
+    fun shutdown() {
+        wantRunning = false
+        stopCapture()
+        main.removeCallbacksAndMessages(null)
+        loader.shutdownNow()
+    }
+
     private fun stopCapture() {
         running = false
+        currentRms = 0f
+        val rec = activeRecord
+        if (rec != null) {
+            try {
+                rec.stop()
+            } catch (_: Exception) {
+            }
+        }
         val t = audioThread
         audioThread = null
         if (t != null && t != Thread.currentThread()) {
-            try {
-                t.join(550L)
-            } catch (_: InterruptedException) {
-            }
+            t.interrupt()
         }
     }
 
@@ -201,6 +217,7 @@ class VoskEngine(
         lastError = null
         running = true
         pendingReset = false
+        activeRecord = audioRecord
 
         val t = Thread({
             val chunk = ShortArray(CHUNK_SAMPLES)
@@ -218,12 +235,14 @@ class VoskEngine(
                     val n = audioRecord.read(chunk, 0, chunk.size)
                     if (n <= 0) continue
 
-                    for (i in 0 until n) {
-                        pre[preIdx] = chunk[i]
-                        preIdx++
-                        if (preIdx >= pre.size) {
-                            preIdx = 0
-                            preFilled = true
+                    if (shouldCaptureAudio()) {
+                        for (i in 0 until n) {
+                            pre[preIdx] = chunk[i]
+                            preIdx++
+                            if (preIdx >= pre.size) {
+                                preIdx = 0
+                                preFilled = true
+                            }
                         }
                     }
 
@@ -243,6 +262,7 @@ class VoskEngine(
                         sumSq += s * s
                     }
                     val rms = sqrt(sumSq / n)
+                    currentRms = (rms / 3000.0).coerceIn(0.0, 1.0).toFloat()
 
                     // Adaptive ambient noise floor EMA (clamped 80..2500)
                     if (rms < noiseFloorRms * 1.8 || noiseFloorRms > 1200.0) {
@@ -287,25 +307,27 @@ class VoskEngine(
                                 .put("peak_rms", peakRmsLast1200Ms)
                                 .put("noise_rms", noiseFloorRms)
                                 .put("ts", System.currentTimeMillis())
-                            val wav = snapshotWav(pre, preIdx, preFilled)
+                            val wav = if (shouldCaptureAudio()) snapshotWav(pre, preIdx, preFilled) else null
+                            val metaCopy = JSONObject(meta.toString())
                             lastCandidate = null
                             try {
                                 rec.reset()
                             } catch (_: Exception) {
                             }
-                            main.post { onWakeDetail(meta, wav) }
+                            main.post { onWakeDetail(metaCopy, wav) }
                             main.post { onWake() }
                         } else {
                             val cand = lastCandidate
                             if (cand != null && now - lastNearMissReportMs >= 30_000L) {
                                 lastNearMissReportMs = now
                                 lastCandidate = null
-                                cand.put("peak_rms", peakRmsLast1200Ms)
+                                val candCopy = JSONObject(cand.toString())
+                                    .put("peak_rms", peakRmsLast1200Ms)
                                     .put("noise_rms", noiseFloorRms)
                                     .put("ts", System.currentTimeMillis())
                                     .put("outcome", "near_miss")
-                                val wav = snapshotWav(pre, preIdx, preFilled)
-                                main.post { onWakeDetail(cand, wav) }
+                                val wav = if (shouldCaptureAudio()) snapshotWav(pre, preIdx, preFilled) else null
+                                main.post { onWakeDetail(candCopy, wav) }
                             } else {
                                 lastCandidate = null
                             }
@@ -325,6 +347,8 @@ class VoskEngine(
                 }
             } finally {
                 running = false
+                currentRms = 0f
+                if (activeRecord === audioRecord) activeRecord = null
                 try {
                     audioRecord.stop()
                 } catch (_: Exception) {

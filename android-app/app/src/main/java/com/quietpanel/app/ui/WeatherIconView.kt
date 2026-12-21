@@ -5,8 +5,6 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
 import android.util.AttributeSet
 import android.view.View
@@ -32,9 +30,6 @@ class WeatherIconView @JvmOverloads constructor(
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
-    }
-    private val clearPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
     }
     private val rect = RectF()
     private val boltPath = Path()
@@ -121,13 +116,12 @@ class WeatherIconView @JvmOverloads constructor(
         canvas.drawCircle(cx, cy, r, fillPaint)
     }
 
-    @Suppress("DEPRECATION")
     private fun drawMoon(canvas: Canvas, cx: Float, cy: Float, r: Float) {
-        val count = canvas.saveLayer(0f, 0f, 64f, 64f, null, Canvas.ALL_SAVE_FLAG)
+        val outer = Path().apply { addCircle(cx, cy, r, Path.Direction.CW) }
+        val cutout = Path().apply { addCircle(cx + r * 0.52f, cy - r * 0.42f, r * 0.80f, Path.Direction.CW) }
+        outer.op(cutout, Path.Op.DIFFERENCE)
         fillPaint.color = Color.parseColor("#CBD5E1")
-        canvas.drawCircle(cx, cy, r, fillPaint)
-        canvas.drawCircle(cx + r * 0.55f, cy - r * 0.45f, r * 0.82f, clearPaint)
-        canvas.restoreToCount(count)
+        canvas.drawPath(outer, fillPaint)
     }
 
     private fun drawCloud(canvas: Canvas, color: Int, tx: Float, ty: Float, scale: Float) {

@@ -45,6 +45,7 @@ class AmbientBrightnessController(
     private var nightBlackoutEnabled: Boolean = false
     private var forceWake: Boolean = false
     private var temporaryWakeUntilMs: Long = 0L
+    private var backlightFirstDim: Boolean = false
 
     private var currentWindowBrightness: Float = 1.0f
     private var brightnessAnimator: ValueAnimator? = null
@@ -82,6 +83,17 @@ class AmbientBrightnessController(
     fun setNightBlackoutEnabled(enabled: Boolean) {
         nightBlackoutEnabled = enabled
         recompute(snap = false)
+    }
+
+    /**
+     * For LCD panels, prioritize lowering the hardware backlight over alpha-dimming pixels,
+     * which preserves contrast and prevents muddy/grey darks at night.
+     */
+    fun setBacklightFirstDim(enabled: Boolean) {
+        if (backlightFirstDim != enabled) {
+            backlightFirstDim = enabled
+            recompute(snap = false)
+        }
     }
 
     fun setForceWake(awake: Boolean) {
@@ -193,7 +205,13 @@ class AmbientBrightnessController(
             return 1.0f to 1.0f
         }
         if (lux == null) {
-            return if (night) 0.12f to 0.72f else 0.90f to 1.0f
+            return if (night) {
+                val alpha = if (backlightFirstDim) 0.90f else 0.72f
+                val hw = if (backlightFirstDim) 0.06f else 0.12f
+                hw to alpha
+            } else {
+                0.90f to 1.0f
+            }
         }
         // Piecewise curve from pitch-dark 0 lux up to sunlit / bright room 200+ lux
         val hardware = when {
@@ -203,13 +221,22 @@ class AmbientBrightnessController(
             lux >= 2.0 -> lerp(0.08f, 0.32f, ((lux - 2.0) / 6.0).toFloat())
             else -> lerp(0.01f, 0.08f, (lux / 2.0).toFloat())
         }
-        val visualAlpha = when {
-            lux >= 35.0 -> 1.0f
-            lux >= 8.0 -> lerp(0.84f, 1.0f, ((lux - 8.0) / 27.0).toFloat())
-            lux >= 2.0 -> lerp(0.70f, 0.84f, ((lux - 2.0) / 6.0).toFloat())
-            else -> lerp(0.55f, 0.70f, (lux / 2.0).toFloat())
+        val visualAlpha = if (backlightFirstDim) {
+            when {
+                lux >= 25.0 -> 1.0f
+                lux >= 6.0 -> lerp(0.94f, 1.0f, ((lux - 6.0) / 19.0).toFloat())
+                else -> lerp(0.90f, 0.94f, (lux / 6.0).toFloat())
+            }
+        } else {
+            when {
+                lux >= 35.0 -> 1.0f
+                lux >= 8.0 -> lerp(0.84f, 1.0f, ((lux - 8.0) / 27.0).toFloat())
+                lux >= 2.0 -> lerp(0.70f, 0.84f, ((lux - 2.0) / 6.0).toFloat())
+                else -> lerp(0.55f, 0.70f, (lux / 2.0).toFloat())
+            }
         }
-        return hardware.coerceIn(0.01f, 1.0f) to visualAlpha.coerceIn(0.50f, 1.0f)
+        val minHw = if (backlightFirstDim && lux < 2.0) 0.01f else 0.01f
+        return hardware.coerceIn(minHw, 1.0f) to visualAlpha.coerceIn(0.50f, 1.0f)
     }
 
     private fun animateWindowBrightness(target: Float, snap: Boolean) {

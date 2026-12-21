@@ -19,6 +19,7 @@ import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
 import androidx.core.widget.ImageViewCompat
 import com.quietpanel.app.R
+import com.quietpanel.app.data.PanelAction
 import com.quietpanel.app.data.PanelPrefs
 import com.quietpanel.app.data.PanelRepository
 import org.json.JSONObject
@@ -33,11 +34,13 @@ class SettingsDialog(
     private val onRunSetup: () -> Unit = {},
     private val latestVersion: String = "",
     private val onInstallUpdate: () -> Unit = {},
+    private val actions: List<PanelAction> = emptyList(),
     private val onDismissed: () -> Unit = {},
     private val onSaved: () -> Unit
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var activeSheet: PanelSheet.SheetHandle? = null
+    private var voiceLabSection: VoiceLabSection? = null
 
     private fun dp(v: Int): Int = PanelSheet.dp(context, v)
     private fun col(id: Int): Int = ContextCompat.getColor(context, id)
@@ -49,6 +52,9 @@ class SettingsDialog(
         sheet = PanelSheet.create(
             context = context,
             onDismissed = {
+                mainHandler.removeCallbacksAndMessages(null)
+                voiceLabSection?.cancel()
+                voiceLabSection = null
                 activeSheet = null
                 if (!saved) onDismissed()
             }
@@ -56,10 +62,10 @@ class SettingsDialog(
         activeSheet = sheet
 
         val verText = if (repository.appVersion.isNotBlank()) "v${repository.appVersion}" else "Panel"
-        sheet.container.addView(
+        sheet.setHeader(
             PanelSheet.header(
                 context = context,
-                title = "Settings",
+                title = context.getString(R.string.title_settings),
                 subtitle = "${prefs.deviceId} · $verText",
                 onClose = { sheet.dismiss() }
             )
@@ -129,8 +135,8 @@ class SettingsDialog(
                 gravity = Gravity.CENTER
                 setTextColor(col(R.color.fg_primary))
                 setBackgroundResource(R.drawable.bg_step_btn)
-                setOnClickListener {
-                    performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                setOnClickListener { v ->
+                    v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                     onStep(dir)
                     tv.text = labelProvider()
                 }
@@ -174,8 +180,8 @@ class SettingsDialog(
                     gravity = Gravity.CENTER
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
-                    setOnClickListener {
-                        performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    setOnClickListener { v ->
+                        v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                         current = value
                         onSelected(value)
                         syncPills()
@@ -191,7 +197,45 @@ class SettingsDialog(
             return wrap
         }
 
-        // ---- 1. Display & Cycling ----
+        // ---- 1. Display & Theme (OLED / LCD, Clock Style, Accent Theme) ----
+        var selectedDisplayMode = prefs.displayMode
+        var selectedClockStyle = prefs.clockStyle
+        var selectedAccentTheme = prefs.accentTheme
+        var selectedPinnedAction = prefs.pinnedActionId
+        val detected = DisplayProfileManager.detectPanel(context)
+        val autoLabel = "Auto · ${detected.type.name}"
+
+        sheet.container.addView(PanelSheet.sectionTitle(context, context.getString(R.string.section_display), topDp = 4))
+        val secTheme = bentoCard()
+        secTheme.addView(segmentedRow(
+            title = "Panel Type (${detected.reason})",
+            options = listOf(autoLabel to "auto", "OLED" to "oled", "LCD" to "lcd"),
+            initial = selectedDisplayMode
+        ) { selectedDisplayMode = it })
+        val swAntiRetention = sw("LCD anti-retention sweep on sleep/wake", prefs.antiRetentionEnabled)
+        secTheme.addView(swAntiRetention)
+        secTheme.addView(segmentedRow(
+            title = "Clock Style",
+            options = listOf("Swiss" to "swiss", "Mono" to "mono", "Hairline" to "hairline"),
+            initial = selectedClockStyle
+        ) { selectedClockStyle = it })
+        secTheme.addView(segmentedRow(
+            title = "Accent Theme",
+            options = listOf("Brass" to "brass", "Ice" to "ice", "Emerald" to "emerald", "Paper" to "paper"),
+            initial = selectedAccentTheme
+        ) { selectedAccentTheme = it })
+        if (actions.isNotEmpty()) {
+            val pinOpts = mutableListOf("None" to "")
+            actions.take(3).forEach { a -> pinOpts.add(a.name.take(10) to a.id) }
+            secTheme.addView(segmentedRow(
+                title = "Pinned Quick Deck Action",
+                options = pinOpts,
+                initial = if (pinOpts.any { it.second == selectedPinnedAction }) selectedPinnedAction else ""
+            ) { selectedPinnedAction = it })
+        }
+        sheet.container.addView(secTheme)
+
+        // ---- 2. Display & Cycling ----
         var clockHoldSec = prefs.clockDurSec
         var weatherHoldSec = prefs.wxDurSec
         var sleepStart = prefs.sleepStartMin
@@ -243,12 +287,13 @@ class SettingsDialog(
         val swTts = sw("Speak replies: TTS" + if (voiceStatus.isNotBlank()) " ($voiceStatus)" else "", prefs.speakReplies)
         val swBrief = sw("Morning briefing on wake", prefs.morningBriefing)
         val swFollow = sw("Follow-up listening after replies", prefs.followUp)
+        val swShareAudio = sw("Share wake audio clips for diagnostics", prefs.shareWakeAudio)
         fun syncVoiceEnabled() {
-            listOf(swWakeWord, swVoiceSleep, swBrief, swFollow).forEach { it.isEnabled = swVoice.isChecked }
+            listOf(swWakeWord, swVoiceSleep, swBrief, swFollow, swShareAudio).forEach { it.isEnabled = swVoice.isChecked }
         }
         syncVoiceEnabled()
         swVoice.setOnCheckedChangeListener { _, _ -> syncVoiceEnabled() }
-        listOf(swVoice, swWakeWord, swVoiceSleep, swTts, swBrief, swFollow).forEach { secVoice.addView(it) }
+        listOf(swVoice, swWakeWord, swVoiceSleep, swTts, swBrief, swFollow, swShareAudio).forEach { secVoice.addView(it) }
 
         var leaveDelay = prefs.leaveDelayMin
         secVoice.addView(TextView(context).apply {
@@ -282,9 +327,9 @@ class SettingsDialog(
         sheet.container.addView(secVoice)
 
         if (prefs.isDev) {
-            VoiceLabSection(context, repository) { msg ->
+            voiceLabSection = VoiceLabSection(context, repository) { msg ->
                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-            }.build(sheet.container)
+            }.also { it.build(sheet.container) }
         }
 
         // ---- 3. Commute & Transit ----
@@ -316,8 +361,8 @@ class SettingsDialog(
             ).apply {
                 topMargin = dp(8)
             }
-            setOnClickListener {
-                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            setOnClickListener { v ->
+                v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                 saved = true
                 sheet.dismiss()
                 onRunSetup()
@@ -403,23 +448,52 @@ class SettingsDialog(
         secServer.addView(swTelemetry)
         sheet.container.addView(secServer)
 
-        // Bottom Save / Cancel Row
-        val actions = LinearLayout(context).apply {
+        val modePill = PanelSheet.pill(context, "Mode: Developer ⇄ Everyday", active = false) {
+            val next = if (prefs.isDev) "casual" else "dev"
+            prefs.mode = next
+            repository.setDevicePrefsAsync(JSONObject().put("mode", next))
+            Toast.makeText(
+                context,
+                if (next == "dev") "Developer mode enabled" else "Everyday mode enabled",
+                Toast.LENGTH_SHORT
+            ).show()
+            saved = true
+            sheet.dismiss()
+            onSaved()
+        }.apply {
+            textSize = 11.5f
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = dp(8)
+                bottomMargin = dp(6)
+            }
+        }
+        sheet.container.addView(modePill)
+
+        // Sticky Bottom Save / Cancel Bar
+        val footerBar = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(6)
-            }
+            )
         }
-        val cancelBtn = PanelSheet.pill(context, "Cancel", active = false) {
+        val cancelBtn = PanelSheet.pill(context, context.getString(R.string.btn_cancel), active = false) {
             sheet.dismiss()
         }.apply {
             setPadding(dp(16), 0, dp(16), 0)
         }
-        val saveBtn = PanelSheet.pill(context, "Save", active = true) {
+        val saveBtn = PanelSheet.pill(context, context.getString(R.string.btn_save), active = true) {
+            prefs.displayMode = selectedDisplayMode
+            prefs.antiRetentionEnabled = swAntiRetention.isChecked
+            prefs.clockStyle = selectedClockStyle
+            prefs.accentTheme = selectedAccentTheme
+            prefs.pinnedActionId = selectedPinnedAction
+
             prefs.clockDurSec = clockHoldSec
             prefs.wxDurSec = weatherHoldSec
             prefs.showSeconds = swShowSec.isChecked
@@ -441,6 +515,7 @@ class SettingsDialog(
             prefs.speakReplies = swTts.isChecked
             prefs.morningBriefing = swBrief.isChecked
             prefs.followUp = swFollow.isChecked
+            prefs.shareWakeAudio = swShareAudio.isChecked
             prefs.leaveChecklist = newChecklist
             prefs.leaveDelayMin = leaveDelay
 
@@ -470,33 +545,9 @@ class SettingsDialog(
             typeface = Typeface.DEFAULT_BOLD
             setPadding(dp(20), 0, dp(20), 0)
         }
-        actions.addView(cancelBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(38)).apply { marginEnd = dp(8) })
-        actions.addView(saveBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(38)))
-        sheet.container.addView(actions)
-
-        val modePill = PanelSheet.pill(context, "Mode: Developer ⇄ Everyday", active = false) {
-            val next = if (prefs.isDev) "casual" else "dev"
-            prefs.mode = next
-            repository.setDevicePrefsAsync(JSONObject().put("mode", next))
-            Toast.makeText(
-                context,
-                if (next == "dev") "Developer mode enabled" else "Everyday mode enabled",
-                Toast.LENGTH_SHORT
-            ).show()
-            saved = true
-            sheet.dismiss()
-            onSaved()
-        }.apply {
-            textSize = 11.5f
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                topMargin = dp(12)
-            }
-        }
-        sheet.container.addView(modePill)
+        footerBar.addView(cancelBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)).apply { marginEnd = dp(8) })
+        footerBar.addView(saveBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)))
+        sheet.setFooter(footerBar)
 
         sheet.dialog.show()
     }

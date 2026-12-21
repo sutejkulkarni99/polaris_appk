@@ -19,6 +19,12 @@ object OfflineRules {
     fun handle(text: String, lang: String = "en"): Pair<String, JSONArray>? {
         val isDe = lang == "de"
         val t = text.lowercase(if (isDe) Locale.GERMAN else Locale.US)
+        if (Regex("\\b(pause|hold|pausieren|anhalten)\\b.*\\btimers?\\b|\\btimers?\\b.*\\b(pause|hold|pausieren|anhalten)\\b").containsMatchIn(t))
+            return (if (isDe) "Timer pausiert." else "Timer paused.") to JSONArray().put(JSONObject().put("type", "timer_pause").put("label", ""))
+        if (Regex("\\b(resume|continue|fortsetzen|weiter)\\b.*\\btimers?\\b|\\btimers?\\b.*\\b(resume|continue|fortsetzen|weiter)\\b").containsMatchIn(t))
+            return (if (isDe) "Timer läuft weiter." else "Timer resumed.") to JSONArray().put(JSONObject().put("type", "timer_resume").put("label", ""))
+        if (Regex("\\b(cancel|delete|clear|löschen|loeschen|abbrechen)\\b.*\\balarms?\\b|\\bwecker\\b.*\\b(löschen|loeschen|abbrechen|aus)\\b").containsMatchIn(t))
+            return (if (isDe) "Wecker gelöscht." else "Alarms cancelled.") to JSONArray().put(JSONObject().put("type", "alarm_cancel"))
         if (Regex("\\b(cancel|stop|delete|clear|abbruch|abbrechen|stopp|stoppen|löschen|loeschen|beenden)\\b.*\\btimers?\\b|\\btimer\\b.*\\b(cancel|stop|delete|clear|abbruch|abbrechen|stopp|stoppen|löschen|loeschen|beenden)\\b").containsMatchIn(t))
             return (if (isDe) "Timer abgebrochen." else "Timers cancelled.") to JSONArray().put(JSONObject().put("type", "timer_cancel").put("label", ""))
         if (Regex("\\bhow (much|long)\\b.*\\b(left|remaining)\\b|\\bwie (lange|viel)\\b.*\\b(noch|übrig|uebrig|verbleibend|rest)\\b").containsMatchIn(t))
@@ -45,6 +51,17 @@ object OfflineRules {
             val h = c.get(Calendar.HOUR_OF_DAY)
             val m = c.get(Calendar.MINUTE)
             val msg = if (isDe) String.format(Locale.GERMAN, "Es ist %02d:%02d Uhr.", h, m) else String.format(Locale.US, "It's %02d:%02d.", h, m)
+            return msg to JSONArray()
+        }
+        if (Regex("\\bgood morning\\b|\\bguten morgen\\b").containsMatchIn(t)) {
+            val c = Calendar.getInstance()
+            val h = c.get(Calendar.HOUR_OF_DAY)
+            val m = c.get(Calendar.MINUTE)
+            val msg = if (isDe) {
+                String.format(Locale.GERMAN, "Guten Morgen. Es ist %02d:%02d Uhr. Polaris ist gerade offline.", h, m)
+            } else {
+                String.format(Locale.US, "Good morning. It's %02d:%02d. Polaris is offline right now.", h, m)
+            }
             return msg to JSONArray()
         }
         return null

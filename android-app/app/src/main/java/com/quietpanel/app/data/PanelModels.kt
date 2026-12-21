@@ -251,6 +251,10 @@ object PanelJsonParser {
         return out
     }
 
+    private val eventTimeFmt = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
+    }
+
     private fun parseCalendarEvent(o: JSONObject?): CalendarEvent? {
         if (o == null) return null
         val title = o.optString("title", "").ifBlank { o.optString("summary", "") }.trim()
@@ -271,7 +275,7 @@ object PanelJsonParser {
         val timeLabel = when {
             rawTime.isNotBlank() -> rawTime
             allDay -> "All day"
-            startMs > 0L -> SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(startMs))
+            startMs > 0L -> eventTimeFmt.get()?.format(Date(startMs)) ?: ""
             else -> ""
         }
         return CalendarEvent(

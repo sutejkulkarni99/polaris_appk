@@ -1,8 +1,10 @@
 package com.quietpanel.app.ui
 
+import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.text.TextUtils
@@ -16,6 +18,7 @@ import android.widget.Toast
 import androidx.core.content.ContextCompat
 import com.quietpanel.app.R
 import com.quietpanel.app.data.DataSource
+import com.quietpanel.app.data.PanelPrefs
 import com.quietpanel.app.data.PanelRepository
 import com.quietpanel.app.data.PanelSummary
 import com.quietpanel.app.sensor.AmbientBrightnessController
@@ -26,6 +29,8 @@ class HealthDialog(
     private val context: Context,
     private val repository: PanelRepository,
     private val onRefreshNow: () -> Unit,
+    private val micRmsProvider: () -> Float = { 0f },
+    private val onTestChime: () -> Unit = {},
     private val onDismissed: () -> Unit = {}
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -44,23 +49,24 @@ class HealthDialog(
         sheet = PanelSheet.create(
             context = context,
             onDismissed = {
+                mainHandler.removeCallbacksAndMessages(null)
                 activeSheet = null
                 onDismissed()
             }
         )
         activeSheet = sheet
 
-        val sourceLabel = summary?.source?.name ?: "Offline"
+        val sourceLabel = summary?.source?.name ?: context.getString(R.string.status_offline)
         val verSuffix = if (repository.appVersion.isNotBlank()) " · v${repository.appVersion}" else ""
         val reloadBtn = PanelSheet.iconButton(context, R.drawable.ic_reload, "Refresh health") {
             sheet.dismiss()
             onRefreshNow()
         }
 
-        sheet.container.addView(
+        sheet.setHeader(
             PanelSheet.header(
                 context = context,
-                title = "System Health",
+                title = context.getString(R.string.title_health),
                 subtitle = "$sourceLabel$verSuffix",
                 trailingViews = listOf(reloadBtn),
                 onClose = { sheet.dismiss() }
@@ -201,8 +207,8 @@ class HealthDialog(
                     setSingleLine(true)
                     ellipsize = TextUtils.TruncateAt.END
                     setPadding(dp(8), dp(8), dp(8), dp(8))
-                    setOnClickListener {
-                        performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    setOnClickListener { v ->
+                        v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                         repository.runActionAsync(act.id) { ok, err ->
                             mainHandler.post {
                                 Toast.makeText(
@@ -225,7 +231,98 @@ class HealthDialog(
             sheet.container.addView(actRow)
         }
 
+        // Hardware & Display Diagnostics card
+        val prefs = PanelPrefs(context)
+        val detected = DisplayProfileManager.detectPanel(context)
+        val resolvedType = DisplayProfileManager.resolvePanelType(
+            context,
+            DisplayProfileManager.DisplayMode.fromKey(prefs.displayMode)
+        )
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val memInfo = ActivityManager.MemoryInfo()
+        am?.getMemoryInfo(memInfo)
+        val ramGb = memInfo.totalMem / 1024.0 / 1024.0 / 1024.0
+
+        sheet.container.addView(PanelSheet.sectionTitle(context, context.getString(R.string.section_diagnostics), topDp = 12))
+        val diagCard = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_tile)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        diagCard.addView(TextView(context).apply {
+            text = String.format(
+                Locale.US,
+                "%s %s · API %d · %.1f GB RAM",
+                Build.MANUFACTURER,
+                Build.MODEL,
+                Build.VERSION.SDK_INT,
+                ramGb
+            )
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setTextColor(col(R.color.fg_primary))
+        })
+        diagCard.addView(TextView(context).apply {
+            text = "Panel: ${resolvedType.name} (${prefs.displayMode}) · ${detected.reason}"
+            textSize = 11.5f
+            setTextColor(col(R.color.fg_muted))
+            setPadding(0, dp(4), 0, dp(8))
+        })
+
+        val rmsRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        rmsRow.addView(TextView(context).apply {
+            text = "Mic"
+            textSize = 11.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(col(R.color.fg_muted))
+            layoutParams = LinearLayout.LayoutParams(dp(34), LinearLayout.LayoutParams.WRAP_CONTENT)
+        })
+        val rmsTrack = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = GradientDrawable().apply {
+                cornerRadius = dp(3).toFloat()
+                setColor(col(R.color.bar_track))
+            }
+            layoutParams = LinearLayout.LayoutParams(0, dp(8), 1f).apply { marginEnd = dp(10) }
+        }
+        val rmsFill = View(context).apply {
+            background = GradientDrawable().apply {
+                cornerRadius = dp(3).toFloat()
+                setColor(col(R.color.accent))
+            }
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0f)
+        }
+        val rmsSpace = View(context).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+        }
+        rmsTrack.addView(rmsFill)
+        rmsTrack.addView(rmsSpace)
+        rmsRow.addView(rmsTrack)
+        rmsRow.addView(PanelSheet.pill(context, "Test Chime", active = false) {
+            onTestChime()
+        }.apply {
+            textSize = 11.5f
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+        })
+        diagCard.addView(rmsRow)
+        sheet.container.addView(diagCard)
+
+        val rmsPoll = object : Runnable {
+            override fun run() {
+                if (activeSheet == null) return
+                val level = micRmsProvider().coerceIn(0f, 1f)
+                (rmsFill.layoutParams as LinearLayout.LayoutParams).weight = level
+                (rmsSpace.layoutParams as LinearLayout.LayoutParams).weight = 1f - level
+                rmsTrack.requestLayout()
+                mainHandler.postDelayed(this, 150L)
+            }
+        }
+
         sheet.dialog.show()
+        mainHandler.postDelayed(rmsPoll, 150L)
     }
 
     private fun metricBarCard(label: String, value: String, pct: Int): LinearLayout {

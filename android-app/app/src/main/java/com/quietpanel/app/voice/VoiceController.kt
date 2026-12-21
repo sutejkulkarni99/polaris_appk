@@ -67,18 +67,22 @@ class VoiceController(
                 pendingWake = meta to sendWav
                 main.postDelayed(flushWake, 12_000L)
             }
-        }
+        },
+        shouldCaptureAudio = { prefs.isDev || prefs.shareWakeAudio }
     )
     private val local = LocalSpeech(activity) { prefs.language }
     private var localSttBroken = false
     private val useLocalStt: Boolean get() = prefs.profile == "local" && !localSttBroken && local.sttAvailable
     private val useLocalTts: Boolean get() = prefs.profile == "local" && local.ttsReady
     private val hideCard = Runnable { if (state != State.RINGING) binding.voiceCard.visibility = View.GONE }
+    private val refreshMicRunnable = Runnable { updateMicButton() }
     private var pendingWake: Pair<JSONObject, ByteArray?>? = null
     private val flushWake = Runnable { sendPendingWake("no_speech", "") }
     private var wakeDownSinceMs = 0L
     var wakeRestarts: Int = 0
     val wakeRunning: Boolean get() = vosk.isRunning
+    val currentMicRms: Float get() = vosk.currentRms
+    val isSharingWakeAudio: Boolean get() = prefs.isDev || prefs.shareWakeAudio
     private var resumed = false
     private var nightMode = false
     private var blackoutMode = false
@@ -186,8 +190,11 @@ class VoiceController(
     /** Keep the keyword spotter running whenever the mic is not used by the recorder. */
     private fun syncWake() {
         if (wantWake()) vosk.start() else vosk.stop()
-        main.postDelayed({ updateMicButton() }, 500)
+        main.removeCallbacks(refreshMicRunnable)
+        main.postDelayed(refreshMicRunnable, 500)
     }
+
+    fun testChime() = chirp()
 
     // ---------------- 1 s tick from MainActivity ----------------
     fun tick() {
@@ -759,7 +766,10 @@ class VoiceController(
     }
 
     fun shutdown() {
-        vosk.stop()
+        main.removeCallbacksAndMessages(null)
+        try { tone?.stopTone(); tone?.release() } catch (_: Exception) {}
+        tone = null
+        vosk.shutdown()
         recorder.cancel()
         player.stop()
         local.shutdown()

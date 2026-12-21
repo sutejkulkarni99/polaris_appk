@@ -56,7 +56,7 @@ class TimerDialog(
             context = context,
             autoCloseMs = 25_000L,
             onDismissed = {
-                handler.removeCallbacks(tickRunnable)
+                handler.removeCallbacksAndMessages(null)
                 timerUpdaters.clear()
                 activeSheet = null
                 onDismissed()
@@ -74,10 +74,10 @@ class TimerDialog(
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(34))
         }
 
-        sheet.container.addView(
+        sheet.setHeader(
             PanelSheet.header(
                 context = context,
-                title = "Timers & Alarms",
+                title = context.getString(R.string.title_timers),
                 subtitle = "On-device countdowns",
                 trailingViews = listOf(clearBtn),
                 onClose = { sheet.dismiss() }
@@ -233,13 +233,11 @@ class TimerDialog(
                 setSingleLine(true)
             }
             val updateCountdown: (Long) -> Unit = { ts ->
-                val sec = ((item.leftMs(ts) + 999L) / 1000L).coerceAtLeast(0L)
-                val formatted = if (sec >= 3600L) {
-                    String.format(Locale.US, "%d:%02d:%02d", sec / 3600L, (sec % 3600L) / 60L, sec % 60L)
-                } else {
-                    String.format(Locale.US, "%02d:%02d", sec / 60L, sec % 60L)
-                }
-                countdownTv.text = if (item.paused) "⏸ $formatted" else formatted
+                countdownTv.text = PanelFormatters.formatTimerCountdown(
+                    item.leftMs(ts),
+                    item.paused,
+                    pausePrefix = "⏸ "
+                )
                 countdownTv.setTextColor(col(if (item.paused) R.color.fg_muted else R.color.accent))
             }
             updateCountdown(now)
@@ -271,8 +269,8 @@ class TimerDialog(
                     setBackgroundResource(R.drawable.bg_pill)
                     gravity = Gravity.CENTER
                     setSingleLine(true)
-                    setOnClickListener {
-                        performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    setOnClickListener { v ->
+                        v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                         action()
                         onChanged()
                         activeSheet?.armAutoClose()

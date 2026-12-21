@@ -2,7 +2,9 @@ package com.quietpanel.app.ui
 
 import android.app.Dialog
 import android.content.Context
+import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.text.TextUtils
@@ -19,6 +21,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.quietpanel.app.R
+import com.quietpanel.app.data.PanelPrefs
 import kotlin.math.min
 
 object PanelSheet {
@@ -26,10 +29,41 @@ object PanelSheet {
     class SheetHandle(
         val dialog: Dialog,
         val container: LinearLayout,
+        private val headerSlot: LinearLayout,
+        private val footerSlot: LinearLayout,
+        private val scrollView: ScrollView,
         private val autoCloseMs: Long,
         private val handler: Handler,
         private val autoCloseRunnable: Runnable
     ) {
+        fun setHeader(view: View) {
+            headerSlot.removeAllViews()
+            headerSlot.addView(
+                view,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+            headerSlot.visibility = View.VISIBLE
+        }
+
+        fun setFooter(view: View) {
+            footerSlot.removeAllViews()
+            footerSlot.addView(
+                view,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+            footerSlot.visibility = View.VISIBLE
+        }
+
+        fun scrollToTop() {
+            scrollView.post { scrollView.scrollTo(0, 0) }
+        }
+
         fun armAutoClose() {
             if (autoCloseMs > 0L) {
                 handler.removeCallbacks(autoCloseRunnable)
@@ -51,6 +85,15 @@ object PanelSheet {
     fun col(context: Context, id: Int): Int =
         ContextCompat.getColor(context, id)
 
+    fun activePalette(context: Context): DisplayProfileManager.ThemePalette {
+        val prefs = PanelPrefs(context)
+        return DisplayProfileManager.buildPalette(
+            context,
+            DisplayProfileManager.DisplayMode.fromKey(prefs.displayMode),
+            DisplayProfileManager.AccentTheme.fromKey(prefs.accentTheme)
+        )
+    }
+
     fun create(
         context: Context,
         cancelableOnTouchOutside: Boolean = true,
@@ -61,6 +104,8 @@ object PanelSheet {
         val dm = context.resources.displayMetrics
         val maxW = dp(context, 520)
         val widthPx = min(maxW, (dm.widthPixels * 0.92f).toInt())
+        val maxH = (dm.heightPixels * 0.90f).toInt()
+        val palette = activePalette(context)
 
         val handler = Handler(Looper.getMainLooper())
         val autoCloseRunnable = Runnable {
@@ -68,23 +113,75 @@ object PanelSheet {
         }
 
         val frame = FrameLayout(context)
+        val cardRoot = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            val padH = dp(context, 20)
+            val padV = dp(context, 18)
+            setPadding(padH, padV, padH, padV)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(context, 24).toFloat()
+                setColor(palette.cardSurface)
+                setStroke(dp(context, 1), palette.borderHairline)
+            }
+        }
+
+        val headerSlot = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+
         val scroll = ScrollView(context).apply {
-            setBackgroundResource(R.drawable.bg_sheet)
             overScrollMode = View.OVER_SCROLL_NEVER
-            isVerticalScrollBarEnabled = false
+            isVerticalScrollBarEnabled = true
+            isScrollbarFadingEnabled = true
         }
         val content = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            val p = dp(context, 20)
-            setPadding(p, p, p, p)
         }
         scroll.addView(
             content,
-            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT)
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            )
         )
-        frame.addView(
+
+        val footerSlot = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(0, dp(context, 10), 0, 0)
+        }
+
+        cardRoot.addView(
+            headerSlot,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+        cardRoot.addView(
             scroll,
-            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT)
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        )
+        cardRoot.addView(
+            footerSlot,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        frame.addView(
+            cardRoot,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            )
         )
 
         dialog.setContentView(frame)
@@ -99,11 +196,17 @@ object PanelSheet {
             onDismissed?.invoke()
         }
 
-        scroll.alpha = 0f
-        scroll.scaleX = 0.96f
-        scroll.scaleY = 0.96f
+        cardRoot.post {
+            if (cardRoot.height > maxH) {
+                dialog.window?.setLayout(widthPx, maxH)
+            }
+        }
+
+        cardRoot.alpha = 0f
+        cardRoot.scaleX = 0.96f
+        cardRoot.scaleY = 0.96f
         dialog.setOnShowListener {
-            scroll.animate()
+            cardRoot.animate()
                 .alpha(1f)
                 .scaleX(1f)
                 .scaleY(1f)
@@ -112,7 +215,7 @@ object PanelSheet {
                 .start()
         }
 
-        val handle = SheetHandle(dialog, content, autoCloseMs, handler, autoCloseRunnable)
+        val handle = SheetHandle(dialog, content, headerSlot, footerSlot, scroll, autoCloseMs, handler, autoCloseRunnable)
         if (autoCloseMs > 0L) {
             handle.armAutoClose()
         }
@@ -127,14 +230,15 @@ object PanelSheet {
         trailingViews: List<View> = emptyList(),
         onClose: () -> Unit
     ): LinearLayout {
+        val palette = activePalette(context)
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, 0, 0, dp(context, 12))
         }
         if (onBack != null) {
-            val backBtn = iconButton(context, R.drawable.ic_back, "Back", onBack)
-            row.addView(backBtn, LinearLayout.LayoutParams(dp(context, 36), dp(context, 34)).apply {
+            val backBtn = iconButton(context, R.drawable.ic_back, context.getString(R.string.btn_back), onBack)
+            row.addView(backBtn, LinearLayout.LayoutParams(dp(context, 38), dp(context, 36)).apply {
                 marginEnd = dp(context, 10)
             })
         }
@@ -146,7 +250,7 @@ object PanelSheet {
             text = title
             textSize = 17f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(ContextCompat.getColor(context, R.color.fg_primary))
+            setTextColor(palette.fgPrimary)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         })
@@ -155,7 +259,7 @@ object PanelSheet {
                 text = subtitle
                 textSize = 11.5f
                 typeface = Typeface.MONOSPACE
-                setTextColor(ContextCompat.getColor(context, R.color.fg_muted))
+                setTextColor(palette.fgMuted)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             })
@@ -164,13 +268,13 @@ object PanelSheet {
 
         trailingViews.forEach { tv ->
             val lp = (tv.layoutParams as? LinearLayout.LayoutParams)
-                ?: LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(context, 34))
+                ?: LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(context, 36))
             lp.marginEnd = dp(context, 6)
             row.addView(tv, lp)
         }
 
-        val closeBtn = iconButton(context, R.drawable.ic_close, "Close", onClose)
-        row.addView(closeBtn, LinearLayout.LayoutParams(dp(context, 36), dp(context, 34)))
+        val closeBtn = iconButton(context, R.drawable.ic_close, context.getString(R.string.btn_close), onClose)
+        row.addView(closeBtn, LinearLayout.LayoutParams(dp(context, 38), dp(context, 36)))
         return row
     }
 
@@ -186,23 +290,26 @@ object PanelSheet {
         val p = dp(context, 8)
         setPadding(p, p, p, p)
         contentDescription = desc
-        setOnClickListener {
-            performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        setOnClickListener { v ->
+            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
             onClick()
         }
     }
 
-    fun sectionTitle(context: Context, text: String, topDp: Int = 12): TextView = TextView(context).apply {
-        this.text = text
-        textSize = 12f
-        typeface = Typeface.DEFAULT_BOLD
-        setTextColor(ContextCompat.getColor(context, R.color.fg_muted))
-        layoutParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply {
-            topMargin = dp(context, topDp)
-            bottomMargin = dp(context, 6)
+    fun sectionTitle(context: Context, text: String, topDp: Int = 12): TextView {
+        val palette = activePalette(context)
+        return TextView(context).apply {
+            this.text = text
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(palette.fgMuted)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(context, topDp)
+                bottomMargin = dp(context, 6)
+            }
         }
     }
 
@@ -211,18 +318,31 @@ object PanelSheet {
         label: String,
         active: Boolean = false,
         onClick: () -> Unit
-    ): TextView = TextView(context).apply {
-        text = label
-        textSize = 12.5f
-        gravity = Gravity.CENTER
-        maxLines = 1
-        ellipsize = TextUtils.TruncateAt.END
-        setBackgroundResource(if (active) R.drawable.bg_pill_active else R.drawable.bg_pill)
-        setTextColor(ContextCompat.getColor(context, if (active) R.color.accent else R.color.fg_soft))
-        setPadding(dp(context, 12), dp(context, 7), dp(context, 12), dp(context, 7))
-        setOnClickListener {
-            performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-            onClick()
+    ): TextView {
+        val palette = activePalette(context)
+        return TextView(context).apply {
+            text = label
+            textSize = 12.5f
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(context, 999).toFloat()
+                if (active) {
+                    setColor(palette.accentDim)
+                    setStroke(dp(context, 1), Color.argb(120, Color.red(palette.accent), Color.green(palette.accent), Color.blue(palette.accent)))
+                } else {
+                    setColor(palette.elevatedSurface)
+                    setStroke(dp(context, 1), palette.borderHairline)
+                }
+            }
+            setTextColor(if (active) palette.accent else palette.fgSoft)
+            setPadding(dp(context, 12), dp(context, 8), dp(context, 12), dp(context, 8))
+            setOnClickListener { v ->
+                v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                onClick()
+            }
         }
     }
 }

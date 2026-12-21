@@ -11,6 +11,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Calendar
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Timers, alarms and reminders that live on the panel (no server, no LLM).
@@ -36,22 +37,29 @@ class TimeKeeper(private val context: Context, private val prefs: PanelPrefs) {
     }
 
     val items = mutableListOf<Item>()
+    private val idSeq = AtomicLong(System.currentTimeMillis() * 100L)
 
     init { load() }
 
     // ---------------- persistence ----------------
+    @Synchronized
     private fun load() {
         items.clear()
+        var maxId = idSeq.get()
         try {
             val arr = JSONArray(prefs.timeItemsJson)
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
-                items.add(Item(o.getLong("id"), Kind.valueOf(o.getString("kind")), o.optString("label", ""), o.getLong("endAt"),
+                val id = o.getLong("id")
+                if (id > maxId) maxId = id
+                items.add(Item(id, Kind.valueOf(o.getString("kind")), o.optString("label", ""), o.getLong("endAt"),
                     o.optLong("pausedLeft", -1), o.optString("repeat", ""), o.optString("text", ""), o.optLong("totalMs", 0)))
             }
         } catch (_: Exception) {}
+        idSeq.set(maxOf(idSeq.get(), maxId))
     }
 
+    @Synchronized
     fun save() {
         val arr = JSONArray()
         items.forEach {
@@ -62,7 +70,7 @@ class TimeKeeper(private val context: Context, private val prefs: PanelPrefs) {
         scheduleSystemAlarm()
     }
 
-    private fun newId(): Long = System.currentTimeMillis() * 10 + (items.size % 10)
+    private fun newId(): Long = idSeq.incrementAndGet()
 
     // ---------------- timers ----------------
     private fun timers(label: String): List<Item> {
@@ -226,7 +234,7 @@ class TimeKeeper(private val context: Context, private val prefs: PanelPrefs) {
     private fun scheduleSystemAlarm() {
         val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         val intent = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0)
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         val pi = PendingIntent.getActivity(context, 7001, intent, flags)
         val next = items.filter { !it.paused }.minByOrNull { it.endAt }
         try {

@@ -9,10 +9,10 @@ android {
 
     defaultConfig {
         applicationId = "com.quietpanel.app"
-        minSdk = 21
+        minSdk = 28
         targetSdk = 34
-        versionCode = 13
-        versionName = "3.0.0"
+        versionCode = 14
+        versionName = "4.0.0"
     }
 
     // Fixed debug key in the repo so every CI build can update the installed app (no uninstall needed)
@@ -53,6 +53,7 @@ dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.constraintlayout:constraintlayout:2.1.4")
+    implementation("androidx.recyclerview:recyclerview:1.3.2")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     // v2.2 on-device wake word "Polaris" + "stop/snooze" (Vosk, offline). Model is fetched by CI into assets/vosk-model.
     implementation("com.alphacephei:vosk-android:0.3.47@aar")

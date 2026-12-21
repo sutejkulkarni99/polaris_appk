@@ -43,6 +43,7 @@ class TransitBoard(
         fun onWalkOverride(key: String, minutes: Int)   // 0 = clear
         fun onClose()
         fun onInteraction()
+        fun onSetLeaveAlert(label: String, inMin: Int, walkMin: Int) {}
     }
 
     private var lastData: JSONObject? = null
@@ -418,7 +419,7 @@ class TransitBoard(
             setPadding(dp(4), dp(2), dp(4), dp(2))
             background = GradientDrawable().apply {
                 cornerRadius = dp(5).toFloat()
-                setColor(modeColor(d.optString("mode")))
+                setColor(PanelFormatters.transitModeColor(d.optString("mode")))
             }
         }
         row.addView(pill, LinearLayout.LayoutParams(dp(50), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -510,6 +511,29 @@ class TransitBoard(
                 true
             }
         }
+        if (!cancelled && !arrivals && reachable && leaveMin >= 2) {
+            row.setOnClickListener {
+                listener.onInteraction()
+                val destLabel = buildString {
+                    if (lineRaw.isNotBlank()) append(lineRaw).append(' ')
+                    append(d.optString("to", stopName))
+                }.trim()
+                val options = arrayOf(
+                    "Remind 5 min before leaving",
+                    "Remind 10 min before leaving",
+                    "Remind 15 min before leaving"
+                )
+                val offsets = intArrayOf(5, 10, 15)
+                AlertDialog.Builder(context)
+                    .setTitle(context.getString(R.string.leave_alert_title))
+                    .setItems(options) { _, which ->
+                        val alertIn = (leaveMin - offsets[which]).coerceAtLeast(1)
+                        listener.onSetLeaveAlert(destLabel, alertIn, walkMin)
+                    }
+                    .setNegativeButton(context.getString(R.string.btn_cancel), null)
+                    .show()
+            }
+        }
         return row
     }
 
@@ -520,14 +544,6 @@ class TransitBoard(
             setSingleLine(true)
             setOnClickListener { listener.onInteraction(); onClick() }
         }
-
-    private fun modeColor(mode: String): Int = when (mode) {
-        "train" -> Color.parseColor("#3F6FB5")
-        "tram" -> Color.parseColor("#B5473F")
-        "subway" -> Color.parseColor("#2E7D5B")
-        "bus" -> Color.parseColor("#7A4FA3")
-        else -> Color.parseColor("#555B66")
-    }
 
     private fun text(t: String, size: Float, c: Int, bold: Boolean = false, mono: Boolean = false): TextView =
         TextView(context).apply {

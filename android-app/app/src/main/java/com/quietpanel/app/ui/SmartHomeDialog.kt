@@ -18,6 +18,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.widget.ImageViewCompat
 import com.quietpanel.app.R
 import com.quietpanel.app.data.PanelAction
+import com.quietpanel.app.data.PanelPrefs
 import com.quietpanel.app.data.PanelRepository
 import com.quietpanel.app.data.SmartDevice
 
@@ -37,21 +38,25 @@ class SmartHomeDialog(
     fun show(devices: List<SmartDevice>, actions: List<PanelAction> = emptyList()) {
         activeSheet?.dismiss()
         var navigatingBack = false
+        val prefs = PanelPrefs(context)
+        val pendingDimRunnables = mutableMapOf<String, Runnable>()
 
         val sheet = PanelSheet.create(
             context = context,
             autoCloseMs = 20_000L,
             onDismissed = {
+                pendingDimRunnables.clear()
+                mainHandler.removeCallbacksAndMessages(null)
                 activeSheet = null
                 if (!navigatingBack) onDismissed()
             }
         )
         activeSheet = sheet
 
-        sheet.container.addView(
+        sheet.setHeader(
             PanelSheet.header(
                 context = context,
-                title = "Smart Home",
+                title = context.getString(R.string.title_smart_home),
                 subtitle = "2-Column Control",
                 onBack = {
                     navigatingBack = true
@@ -113,8 +118,53 @@ class SmartHomeDialog(
             }
         }
 
-        fun applyGroupScene(on: Boolean, brightness: Int?, preset: String?) {
+        var previousSceneSnapshot: List<SmartDevice>? = null
+        val undoBar = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundResource(R.drawable.bg_callout)
+            setPadding(dp(12), dp(8), dp(10), dp(8))
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(10)
+            }
+        }
+        val undoMsg = TextView(context).apply {
+            textSize = 12f
+            setTextColor(col(R.color.fg_soft))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val undoBtn = PanelSheet.pill(context, context.getString(R.string.action_undo), active = true) {
+            val snap = previousSceneSnapshot ?: return@pill
+            previousSceneSnapshot = null
+            undoBar.visibility = View.GONE
             sheet.armAutoClose()
+            snap.forEachIndexed { i, prev ->
+                if (i < currentDevices.size && prev.interactive) {
+                    currentDevices[i] = prev
+                    sendUpdate(
+                        device = prev,
+                        on = prev.isOn,
+                        brightness = if (prev.isOn && (prev.supportsDim || prev.brightness != null)) prev.brightness else null,
+                        refreshAfter = (i == snap.lastIndex)
+                    )
+                }
+            }
+            renderGrid()
+        }.apply {
+            textSize = 11.5f
+            setPadding(dp(12), dp(4), dp(12), dp(4))
+        }
+        undoBar.addView(undoMsg)
+        undoBar.addView(undoBtn)
+        val hideUndoRunnable = Runnable { undoBar.visibility = View.GONE }
+
+        fun applyGroupScene(sceneLabel: String, on: Boolean, brightness: Int?, preset: String?) {
+            sheet.armAutoClose()
+            val snapshot = currentDevices.map { it.copy() }
             var anySent = false
             for (i in currentDevices.indices) {
                 val dev = currentDevices[i]
@@ -140,6 +190,11 @@ class SmartHomeDialog(
                 )
             }
             if (anySent) {
+                previousSceneSnapshot = snapshot
+                undoMsg.text = "Applied \"$sceneLabel\""
+                undoBar.visibility = View.VISIBLE
+                mainHandler.removeCallbacks(hideUndoRunnable)
+                mainHandler.postDelayed(hideUndoRunnable, 7_000L)
                 renderGrid()
             } else {
                 Toast.makeText(context, "Connect Polaris with smart-home endpoints to control bulbs", Toast.LENGTH_SHORT).show()
@@ -153,7 +208,7 @@ class SmartHomeDialog(
         )
         scenes.forEachIndexed { idx, (label, targetOn, opts) ->
             val pill = PanelSheet.pill(context, label, active = false) {
-                applyGroupScene(targetOn, opts.first, opts.second)
+                applyGroupScene(label, targetOn, opts.first, opts.second)
             }.apply {
                 textSize = 12f
                 layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f).apply {
@@ -163,6 +218,7 @@ class SmartHomeDialog(
             sceneStrip.addView(pill)
         }
         sheet.container.addView(sceneStrip)
+        sheet.container.addView(undoBar)
         sheet.container.addView(devicesContainer)
 
         renderGrid = {
@@ -273,6 +329,13 @@ class SmartHomeDialog(
                                         sub.text = "On · $pct%"
                                         sub.setTextColor(accentColor)
                                         sheet.armAutoClose()
+                                        pendingDimRunnables[device.id]?.let { mainHandler.removeCallbacks(it) }
+                                        val task = Runnable {
+                                            pendingDimRunnables.remove(device.id)
+                                            sendUpdate(device, on = true, brightness = pct, refreshAfter = false)
+                                        }
+                                        pendingDimRunnables[device.id] = task
+                                        mainHandler.postDelayed(task, 180L)
                                     }
                                 }
 
@@ -281,6 +344,7 @@ class SmartHomeDialog(
                                 }
 
                                 override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                                    pendingDimRunnables.remove(device.id)?.let { mainHandler.removeCallbacks(it) }
                                     val pct = (seekBar?.progress ?: 100).coerceAtLeast(1)
                                     sheet.armAutoClose()
                                     currentDevices[globalIdx] = device.copy(
@@ -289,7 +353,7 @@ class SmartHomeDialog(
                                         subtitle = "On · $pct%"
                                     )
                                     renderGrid()
-                                    sendUpdate(device, on = true, brightness = pct)
+                                    sendUpdate(device, on = true, brightness = pct, refreshAfter = true)
                                 }
                             })
                         }
@@ -323,8 +387,8 @@ class SmartHomeDialog(
                                 layoutParams = LinearLayout.LayoutParams(0, dp(26), 1f).apply {
                                     if (pIdx < presets.lastIndex) marginEnd = dp(5)
                                 }
-                                setOnClickListener {
-                                    performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                setOnClickListener { v ->
+                                    v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                                     sheet.armAutoClose()
                                     val nextBrightness = presetBrightness ?: device.brightness
                                     val nextSub = if (nextBrightness != null) "On · $nextBrightness%" else labelText
@@ -357,29 +421,50 @@ class SmartHomeDialog(
         renderGrid()
 
         if (actions.isNotEmpty()) {
-            sheet.container.addView(PanelSheet.sectionTitle(context, "Scenes & Actions", topDp = 12))
+            sheet.container.addView(PanelSheet.sectionTitle(context, "Scenes & Actions · ★ pin to Quick Deck", topDp = 12))
             val actionsContainer = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
+                orientation = LinearLayout.VERTICAL
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 )
             }
-            val shownActions = actions.take(4)
+            val shownActions = actions.take(6)
+            val starViews = mutableListOf<Pair<String, ImageView>>()
+            fun syncStars() {
+                val pinned = prefs.pinnedActionId
+                starViews.forEach { (id, iv) ->
+                    val isPinned = id == pinned
+                    ImageViewCompat.setImageTintList(
+                        iv,
+                        ColorStateList.valueOf(col(if (isPinned) R.color.accent else R.color.fg_muted))
+                    )
+                    iv.alpha = if (isPinned) 1f else 0.55f
+                }
+            }
             shownActions.forEachIndexed { i, a ->
+                val aRow = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        if (i < shownActions.lastIndex) bottomMargin = dp(6)
+                    }
+                }
                 val pill = TextView(context).apply {
                     text = if (a.icon.isNotBlank()) "${a.icon} ${a.name}" else a.name
-                    textSize = 12f
-                    gravity = Gravity.CENTER
+                    textSize = 12.5f
+                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
                     setTextColor(col(R.color.fg_soft))
                     setBackgroundResource(R.drawable.bg_pill)
-                    layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply {
-                        if (i < shownActions.lastIndex) marginEnd = dp(6)
-                    }
-                    setOnClickListener {
-                        performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    setPadding(dp(14), 0, dp(12), 0)
+                    layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginEnd = dp(6) }
+                    setOnClickListener { v ->
+                        v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                         sheet.armAutoClose()
                         repository.runActionAsync(a.id) { ok, err ->
                             mainHandler.post {
@@ -389,8 +474,30 @@ class SmartHomeDialog(
                         }
                     }
                 }
-                actionsContainer.addView(pill)
+                val starBtn = ImageView(context).apply {
+                    setImageResource(R.drawable.ic_star)
+                    setBackgroundResource(R.drawable.bg_pill)
+                    setPadding(dp(9), dp(9), dp(9), dp(9))
+                    contentDescription = "Pin to Quick Deck"
+                    setOnClickListener { v ->
+                        v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        sheet.armAutoClose()
+                        val nextPin = if (prefs.pinnedActionId == a.id) "" else a.id
+                        prefs.pinnedActionId = nextPin
+                        syncStars()
+                        Toast.makeText(
+                            context,
+                            if (nextPin.isNotBlank()) "Pinned ${a.name} to Quick Deck" else "Unpinned",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+                starViews.add(a.id to starBtn)
+                aRow.addView(pill)
+                aRow.addView(starBtn, LinearLayout.LayoutParams(dp(38), dp(38)))
+                actionsContainer.addView(aRow)
             }
+            syncStars()
             sheet.container.addView(actionsContainer)
         }
 

@@ -2,52 +2,66 @@ package com.quietpanel.app.voice
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
 import java.io.File
 
-/** Plays a reply/announcement file, ducking other audio while speaking. */
+/** Plays a reply/announcement file asynchronously, ducking other audio while speaking. */
 class VoicePlayer(context: Context) {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val speechAttrs = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_MEDIA)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+        .build()
+    private val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+        .setAudioAttributes(speechAttrs)
+        .build()
     private var player: MediaPlayer? = null
 
-    @Suppress("DEPRECATION")
     fun play(file: File, onDone: () -> Unit) {
         stop()
         try {
-            audioManager.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            audioManager.requestAudioFocus(focusRequest)
             val mp = MediaPlayer()
-            mp.setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-            )
+            player = mp
+            mp.setAudioAttributes(speechAttrs)
             mp.setDataSource(file.absolutePath)
+            mp.setOnPreparedListener { prepared ->
+                if (player === prepared) {
+                    try {
+                        prepared.start()
+                    } catch (_: Exception) {
+                        finish(onDone)
+                    }
+                } else {
+                    try { prepared.release() } catch (_: Exception) {}
+                }
+            }
             mp.setOnCompletionListener { finish(onDone) }
             mp.setOnErrorListener { _, _, _ -> finish(onDone); true }
-            mp.prepare()
-            mp.start()
-            player = mp
+            mp.prepareAsync()
         } catch (_: Exception) {
             finish(onDone)
         }
     }
 
-    @Suppress("DEPRECATION")
     private fun finish(onDone: () -> Unit) {
-        try { player?.release() } catch (_: Exception) {}
+        val p = player
         player = null
-        audioManager.abandonAudioFocus(null)
+        try { p?.release() } catch (_: Exception) {}
+        audioManager.abandonAudioFocusRequest(focusRequest)
         onDone()
     }
 
-    @Suppress("DEPRECATION")
     fun stop() {
-        try { player?.stop() } catch (_: Exception) {}
-        try { player?.release() } catch (_: Exception) {}
+        val p = player
         player = null
-        audioManager.abandonAudioFocus(null)
+        if (p != null) {
+            try { p.stop() } catch (_: Exception) {}
+            try { p.release() } catch (_: Exception) {}
+        }
+        audioManager.abandonAudioFocusRequest(focusRequest)
     }
 
     val isPlaying: Boolean get() = player != null

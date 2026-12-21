@@ -69,12 +69,16 @@ class SetupDialog(
     fun show() {
         val sheet = PanelSheet.create(
             context = activity,
-            cancelableOnTouchOutside = false
+            cancelableOnTouchOutside = false,
+            onDismissed = {
+                main.removeCallbacksAndMessages(null)
+            }
         )
 
         var step = 1
         var selectedLang = prefs.language
         var selectedMode = prefs.mode
+        var selectedDisplayMode = prefs.displayMode
         var serverUrl = prefs.serverUrl
         var deviceId = if (prefs.deviceId == "panel") "" else prefs.deviceId
         var room = prefs.room
@@ -99,7 +103,7 @@ class SetupDialog(
             }
         )
         headerSubtitleTv = (headerRow.getChildAt(0) as LinearLayout).getChildAt(1) as TextView
-        sheet.container.addView(headerRow)
+        sheet.setHeader(headerRow)
 
         // Step indicator strip
         val stepStrip = LinearLayout(activity).apply {
@@ -168,32 +172,19 @@ class SetupDialog(
                 if (step == 3) renderStep()
                 return
             }
-            val prevUrl = prefs.serverUrl
-            val prevId = prefs.deviceId
-            val prevLat = prefs.lastLat
-            val prevLon = prefs.lastLon
-            val prevUseLoc = prefs.useLocation
-
-            prefs.serverUrl = cleanUrl
-            prefs.deviceId = deviceId.ifBlank { "panel" }
-            if (posLat != null && posLon != null) {
-                prefs.lastLat = posLat.toString()
-                prefs.lastLon = posLon.toString()
-                prefs.useLocation = true
-            }
+            val snapshot = PanelRepository.ConnectionSnapshot(
+                serverUrl = cleanUrl,
+                deviceId = deviceId.ifBlank { "panel" },
+                lat = posLat,
+                lon = posLon,
+                useLocation = (posLat != null && posLon != null)
+            )
             transitLoaded = false
             transitStatusMsg = "Discovering nearest stops…"
             if (step == 3) renderStep()
 
-            repository.fetchTransitAsync { data ->
+            repository.fetchTransitAsync(snapshot) { data ->
                 main.post {
-                    // Restore persisted prefs until user taps Finish Setup
-                    prefs.serverUrl = prevUrl
-                    prefs.deviceId = prevId
-                    prefs.lastLat = prevLat
-                    prefs.lastLon = prevLon
-                    prefs.useLocation = prevUseLoc
-
                     transitLoaded = true
                     val nearby = data?.optJSONArray("nearby")
                     val list = mutableListOf<JSONObject>()
@@ -255,8 +246,8 @@ class SetupDialog(
                             text = label
                             textSize = 13f
                             gravity = Gravity.CENTER
-                            setOnClickListener {
-                                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                            setOnClickListener { v ->
+                                v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                                 selectedLang = code
                                 syncLang()
                             }
@@ -268,6 +259,30 @@ class SetupDialog(
                     }
                     syncLang()
                     langCard.addView(langRow)
+                    val detectedPanel = DisplayProfileManager.detectPanel(activity)
+                    fun displayModeLabel(mode: String): String = when (mode) {
+                        "oled" -> "Display: OLED (manual)"
+                        "lcd" -> "Display: LCD (manual)"
+                        else -> "Display: Auto · ${detectedPanel.type.name} (${detectedPanel.reason})"
+                    }
+                    lateinit var dispPill: TextView
+                    dispPill = PanelSheet.pill(activity, displayModeLabel(selectedDisplayMode), active = false) {
+                        selectedDisplayMode = when (selectedDisplayMode) {
+                            "auto" -> "oled"
+                            "oled" -> "lcd"
+                            else -> "auto"
+                        }
+                        dispPill.text = displayModeLabel(selectedDisplayMode)
+                    }.apply {
+                        textSize = 11.5f
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            dp(34)
+                        ).apply {
+                            topMargin = dp(8)
+                        }
+                    }
+                    langCard.addView(dispPill)
                     stepBody.addView(langCard)
 
                     val hubCard = bentoBox()
@@ -353,8 +368,8 @@ class SetupDialog(
                             text = label
                             textSize = 12.5f
                             gravity = Gravity.CENTER
-                            setOnClickListener {
-                                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                            setOnClickListener { v ->
+                                v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                                 selectedProfile = key
                                 syncProf()
                             }
@@ -468,8 +483,8 @@ class SetupDialog(
                             text = label
                             textSize = 12.5f
                             gravity = Gravity.CENTER
-                            setOnClickListener {
-                                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                            setOnClickListener { v ->
+                                v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                                 fixedPos = isFixed
                                 syncMode()
                             }
@@ -776,8 +791,8 @@ class SetupDialog(
                             text = label
                             textSize = 12f
                             gravity = Gravity.CENTER
-                            setOnClickListener {
-                                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                            setOnClickListener { v ->
+                                v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                                 selectedPace = key
                                 syncPace()
                             }
@@ -810,6 +825,7 @@ class SetupDialog(
                             prefs.profile = selectedProfile
                             prefs.language = selectedLang
                             prefs.mode = selectedMode
+                            prefs.displayMode = selectedDisplayMode
                             prefs.shareWakeAudio = (selectedMode == "dev")
                             prefs.fixedPosition = fixedPos
                             prefs.useLocation = true

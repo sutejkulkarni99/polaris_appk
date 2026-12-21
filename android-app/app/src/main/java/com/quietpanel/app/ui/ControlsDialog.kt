@@ -22,6 +22,7 @@ import com.quietpanel.app.voice.TimeKeeper
 class ControlsDialog(
     private val context: Context,
     private val repository: PanelRepository,
+    private val keeper: TimeKeeper,
     private val currentSummary: PanelSummary?,
     private val onOpenSmartHome: () -> Unit,
     private val onOpenTimers: () -> Unit,
@@ -50,7 +51,10 @@ class ControlsDialog(
 
     fun show() {
         val prefs = PanelPrefs(context)
-        val keeper = TimeKeeper(context, prefs)
+        val panelTag = DisplayProfileManager.resolvePanelType(
+            context,
+            DisplayProfileManager.DisplayMode.fromKey(prefs.displayMode)
+        ).name
         val sheet = PanelSheet.create(
             context = context,
             autoCloseMs = 25_000L,
@@ -58,18 +62,22 @@ class ControlsDialog(
         )
 
         val verText = if (repository.appVersion.isNotBlank()) "v${repository.appVersion}" else "Panel"
-        val connText = if (currentSummary?.source == DataSource.POLARIS) "Connected" else "Offline"
+        val connText = if (currentSummary?.source == DataSource.POLARIS) {
+            context.getString(R.string.status_connected)
+        } else {
+            context.getString(R.string.status_offline)
+        }
 
-        val settingsBtn = PanelSheet.iconButton(context, R.drawable.ic_settings, "Settings") {
+        val settingsBtn = PanelSheet.iconButton(context, R.drawable.ic_settings, context.getString(R.string.title_settings)) {
             sheet.dismiss()
             onOpenSettings()
         }
 
-        sheet.container.addView(
+        sheet.setHeader(
             PanelSheet.header(
                 context = context,
-                title = "Command Center",
-                subtitle = "$verText · $connText",
+                title = context.getString(R.string.title_command_center),
+                subtitle = "$verText · $connText · $panelTag",
                 trailingViews = listOf(settingsBtn),
                 onClose = { sheet.dismiss() }
             )

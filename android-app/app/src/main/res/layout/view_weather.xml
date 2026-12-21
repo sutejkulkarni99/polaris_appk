@@ -144,6 +144,13 @@
             android:visibility="gone" />
     </LinearLayout>
 
+    <com.quietpanel.app.ui.WeatherSparklineView
+        android:id="@+id/wxSparkline"
+        android:layout_width="match_parent"
+        android:layout_height="36dp"
+        android:layout_marginTop="2dp"
+        android:layout_marginBottom="4dp" />
+
     <!-- Callout Capsule Footer -->
     <LinearLayout
         android:id="@+id/wxFoot"

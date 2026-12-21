@@ -34,6 +34,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -49,6 +50,7 @@ import com.quietpanel.app.sensor.BatterySafetyMonitor
 import com.quietpanel.app.ui.AgendaDialog
 import com.quietpanel.app.ui.ClockWeatherController
 import com.quietpanel.app.ui.ControlsDialog
+import com.quietpanel.app.ui.DisplayProfileManager
 import com.quietpanel.app.ui.HealthDialog
 import com.quietpanel.app.ui.SettingsDialog
 import com.quietpanel.app.ui.SetupDialog
@@ -81,7 +83,8 @@ class MainActivity : AppCompatActivity() {
     private var slideshowPaused: Boolean = false
     private var lastSlideNavMs: Long = 0L
     private var lastTelemetryMs: Long = 0L
-    private var isDialogOpen: Boolean = false
+    private var openDialogCount: Int = 0
+    private val isDialogOpen: Boolean get() = openDialogCount > 0
     private var isVoiceRinging: Boolean = false
     private var isResumedState: Boolean = false
 
@@ -106,8 +109,6 @@ class MainActivity : AppCompatActivity() {
     private var transitData: JSONObject? = null
     private var lastTransitFetchMs: Long = 0L
     private var transitFetching = false
-    private var transitInRotation = false
-    private var transitElapsed = 0
     private var transitManualUntil = 0L
     private var transitStop = ""
     private var transitArrivals = false
@@ -141,12 +142,17 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            window.attributes = window.attributes.apply {
-                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            }
+        window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
         applyImmersiveMode()
+
+        // Respect notch & rounded corner display cutouts (e.g. OnePlus 6T)
+        ViewCompat.setOnApplyWindowInsetsListener(binding.rootContainer) { view, insets ->
+            val cut = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+            view.setPadding(cut.left, cut.top, cut.right, cut.bottom)
+            insets
+        }
 
         prefs = PanelPrefs(this)
         repository = PanelRepository(this, prefs)
@@ -158,13 +164,45 @@ class MainActivity : AppCompatActivity() {
             onExpandTransit = { showTransitManual(refetch = true) },
             onToggleQuickDevice = { dev -> toggleQuickDevice(dev) },
             onOpenTimersSheet = { openTimers() },
-            onOpenControlsSheet = { openControls() }
+            onOpenControlsSheet = { openControls() },
+            onCheckEventCommute = { loc ->
+                if (::voice.isInitialized) {
+                    voice.askTextQuestion("when should I leave for $loc")
+                } else {
+                    openAgenda()
+                }
+            },
+            onRunPinnedAction = {
+                val id = prefs.pinnedActionId
+                val action = currentSummary?.actions?.firstOrNull { it.id == id }
+                if (action != null) {
+                    repository.runActionAsync(action.id) { ok, err ->
+                        mainHandler.post {
+                            Toast.makeText(
+                                this,
+                                if (ok) "${action.name} ✓" else (err ?: "Action failed"),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            if (ok) refreshSummary()
+                        }
+                    }
+                }
+            },
+            pinnedActionLabel = {
+                val id = prefs.pinnedActionId
+                if (id.isBlank()) null
+                else currentSummary?.actions?.firstOrNull { it.id == id }?.name
+            },
+            isSharingAudio = {
+                ::voice.isInitialized && voice.isSharingWakeAudio
+            }
         )
 
         brightnessController = AmbientBrightnessController(this, window, { prefs.isInSleepWindow() }) { light ->
             uiController.applyNightVisuals(light.isNight, light.visualDimAlpha, light.isBlackout, light.isSleep)
             if (::voice.isInitialized) voice.setNightMode(light.isNight, light.isBlackout)
         }
+        applyDisplayProfile()
 
         batteryMonitor = BatterySafetyMonitor(this) { bat ->
             val overheat = bat.tempC >= prefs.overheatTempC
@@ -205,6 +243,9 @@ class MainActivity : AppCompatActivity() {
         binding.slideshowWebView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
+            allowFileAccess = false
+            allowContentAccess = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             cacheMode = WebSettings.LOAD_DEFAULT
         }
         binding.slideshowWebView.apply {
@@ -212,7 +253,14 @@ class MainActivity : AppCompatActivity() {
             isFocusable = true
             isFocusableInTouchMode = true
             webViewClient = object : WebViewClient() {
-                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = false
+                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                    val target = request?.url ?: return true
+                    val scheme = target.scheme?.lowercase()
+                    if (scheme != "http" && scheme != "https") return true
+                    val allowedHost = Uri.parse(currentSummary?.frameUrl.orEmpty()).host
+                    return allowedHost.isNullOrBlank() || !target.host.equals(allowedHost, ignoreCase = true)
+                }
+
                 override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
                     mainHandler.post { recreate() }
                     return true
@@ -282,6 +330,12 @@ class MainActivity : AppCompatActivity() {
             }
             override fun onClose() { endTransit() }
             override fun onInteraction() { touchTransit() }
+            override fun onSetLeaveAlert(label: String, inMin: Int, walkMin: Int) {
+                val at = System.currentTimeMillis() + inMin * 60_000L
+                voice.keeper.addReminder(at, "Leave for $label (${walkMin}m walk)")
+                Toast.makeText(this@MainActivity, "Reminder set in $inMin min", Toast.LENGTH_SHORT).show()
+                voice.tick()
+            }
         })
         binding.transitChip.setOnClickListener { transitStop = ""; showTransitManual(refetch = true) }
 
@@ -297,6 +351,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         isResumedState = true
         applyImmersiveMode()
+        applyDisplayProfile()
         brightnessController.start(prefs.sensorDimEnabled)
         batteryMonitor.start()
         mainHandler.removeCallbacks(tickRunnable)
@@ -333,10 +388,29 @@ class MainActivity : AppCompatActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
-            isDialogOpen = false
             syncWakeOverride()
             applyImmersiveMode()
         }
+    }
+
+    private fun onDialogOpened() {
+        openDialogCount++
+        syncWakeOverride()
+    }
+
+    private fun onDialogClosed() {
+        openDialogCount = (openDialogCount - 1).coerceAtLeast(0)
+        syncWakeOverride()
+    }
+
+    private fun applyDisplayProfile() {
+        val palette = DisplayProfileManager.buildPalette(
+            this,
+            DisplayProfileManager.DisplayMode.fromKey(prefs.displayMode),
+            DisplayProfileManager.AccentTheme.fromKey(prefs.accentTheme)
+        )
+        brightnessController.setBacklightFirstDim(palette.backlightFirstDim)
+        uiController.applyDisplayPalette(palette)
     }
 
     private fun onSecondTick() {
@@ -420,6 +494,13 @@ class MainActivity : AppCompatActivity() {
             if (slideshowActive) hideSlideshow()
             voice.playAnnouncement(ann)
         }
+        repository.flushOfflineShoppingQueueAsync { flushed ->
+            if (flushed > 0) {
+                mainHandler.post {
+                    Toast.makeText(this, "Synced $flushed queued shopping item(s)", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
         voice.updateMicButton()
     }
 
@@ -466,11 +547,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openControls() {
-        isDialogOpen = true
-        syncWakeOverride()
+        onDialogOpened()
         ControlsDialog(
             context = this,
             repository = repository,
+            keeper = voice.keeper,
             currentSummary = currentSummary,
             onOpenSmartHome = { openSmartHome() },
             onOpenTimers = { openTimers() },
@@ -494,35 +575,26 @@ class MainActivity : AppCompatActivity() {
             onToggleOrientation = { toggleOrientation() },
             onOpenSettings = { openSettings() },
             onInstallUpdate = { downloadAndInstallUpdate() },
-            onDismissed = {
-                isDialogOpen = false
-                syncWakeOverride()
-            }
+            onDismissed = { onDialogClosed() }
         ).show()
     }
 
     private fun openSmartHome() {
-        isDialogOpen = true
-        syncWakeOverride()
+        onDialogOpened()
         SmartHomeDialog(
             context = this,
             repository = repository,
             onBackToControls = {
-                isDialogOpen = false
-                syncWakeOverride()
+                onDialogClosed()
                 openControls()
             },
             onRefreshNeeded = { refreshSummary() },
-            onDismissed = {
-                isDialogOpen = false
-                syncWakeOverride()
-            }
+            onDismissed = { onDialogClosed() }
         ).show(currentSummary?.smartDevices.orEmpty(), currentSummary?.actions.orEmpty())
     }
 
     private fun openSettings() {
-        isDialogOpen = true
-        syncWakeOverride()
+        onDialogOpened()
         SettingsDialog(
             context = this,
             prefs = prefs,
@@ -532,15 +604,13 @@ class MainActivity : AppCompatActivity() {
             onRunSetup = { openSetup() },
             latestVersion = currentSummary?.latestVersion.orEmpty(),
             onInstallUpdate = { downloadAndInstallUpdate() },
-            onDismissed = {
-                isDialogOpen = false
-                syncWakeOverride()
-            }
+            actions = currentSummary?.actions.orEmpty(),
+            onDismissed = { onDialogClosed() }
         ) {
-            isDialogOpen = false
-            syncWakeOverride()
+            onDialogClosed()
             brightnessController.setAutoDimEnabled(prefs.sensorDimEnabled)
             brightnessController.setNightBlackoutEnabled(prefs.nightBlackout)
+            applyDisplayProfile()
             uiController.forceRelayout()
             uiController.tickClock(Date())
             uiController.updateCycleThread()
@@ -559,8 +629,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun openTimers() {
         if (voice.dismissRingingIfActive()) return
-        isDialogOpen = true
-        syncWakeOverride()
+        onDialogOpened()
         TimerDialog(
             context = this,
             keeper = voice.keeper,
@@ -568,10 +637,7 @@ class MainActivity : AppCompatActivity() {
                 voice.tick()
                 uiController.syncQuickDeck(voice.keeper, currentSummary?.smartDevices.orEmpty())
             },
-            onDismissed = {
-                isDialogOpen = false
-                syncWakeOverride()
-            }
+            onDismissed = { onDialogClosed() }
         ).show()
     }
 
@@ -597,44 +663,35 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openShopping() {
-        isDialogOpen = true
-        syncWakeOverride()
+        onDialogOpened()
         ShoppingDialog(
             context = this,
             repository = repository,
-            onDismissed = {
-                isDialogOpen = false
-                syncWakeOverride()
-            }
+            onVoiceAdd = { voice.startListening("tap") },
+            onDismissed = { onDialogClosed() }
         ).show()
     }
 
     private fun openHealth() {
-        isDialogOpen = true
-        syncWakeOverride()
+        onDialogOpened()
         HealthDialog(
             context = this,
             repository = repository,
             onRefreshNow = { refreshSummary() },
-            onDismissed = {
-                isDialogOpen = false
-                syncWakeOverride()
-            }
+            micRmsProvider = { voice.currentMicRms },
+            onTestChime = { voice.testChime() },
+            onDismissed = { onDialogClosed() }
         ).show(currentSummary, batteryMonitor.latestState, brightnessController.currentLightState())
     }
 
     private fun openAgenda() {
-        isDialogOpen = true
-        syncWakeOverride()
+        onDialogOpened()
         val events = currentSummary?.todayEvents?.takeIf { it.isNotEmpty() }
             ?: listOfNotNull(currentSummary?.nextEvent)
         AgendaDialog(
             context = this,
             onPlanCommute = { loc -> voice.askTextQuestion("when should I leave for $loc") },
-            onDismissed = {
-                isDialogOpen = false
-                syncWakeOverride()
-            }
+            onDismissed = { onDialogClosed() }
         ).show(events)
     }
 
@@ -680,7 +737,6 @@ class MainActivity : AppCompatActivity() {
         if (slideshowActive) hideSlideshow()
         lastTouchMs = System.currentTimeMillis()
         transitManualUntil = System.currentTimeMillis() + 90_000L
-        transitInRotation = false
         val dropCache = transitStop.isNotBlank() || transitArrivals || transitData == null
         val needFetch = dropCache || refetch
         transit.bind(if (dropCache) null else transitData, transitStop, transitArrivals, loading = needFetch)
@@ -692,7 +748,6 @@ class MainActivity : AppCompatActivity() {
     private fun touchTransit() {
         lastTouchMs = System.currentTimeMillis()
         transitManualUntil = System.currentTimeMillis() + 90_000L
-        transitInRotation = false
     }
 
     private fun fetchTransitNow() {
@@ -727,11 +782,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openSetup() {
-        isDialogOpen = true
-        syncWakeOverride()
+        onDialogOpened()
         SetupDialog(this, prefs, repository, location) {
-            isDialogOpen = false
-            syncWakeOverride()
+            onDialogClosed()
+            applyDisplayProfile()
             voice.onSettingsChanged()
             ensurePermissions(force = true)
             transitData = null; lastTransitFetchMs = 0L
@@ -743,7 +797,6 @@ class MainActivity : AppCompatActivity() {
         transit.hide()
         transitManualUntil = 0L
         transitStop = ""; transitArrivals = false
-        transitInRotation = false
         lastTouchMs = System.currentTimeMillis()
     }
 
@@ -1013,11 +1066,7 @@ class MainActivity : AppCompatActivity() {
                     return@post
                 }
                 try {
-                    val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                        FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
-                    } else {
-                        Uri.fromFile(file)
-                    }
+                    val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
                     val intent = Intent(Intent.ACTION_VIEW).apply {
                         setDataAndType(uri, "application/vnd.android.package-archive")
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -1033,6 +1082,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         mainHandler.removeCallbacksAndMessages(null)
         voice.shutdown()
+        repository.shutdown()
         binding.slideshowWebView.loadUrl("about:blank")
         binding.slideshowWebView.destroy()
         super.onDestroy()

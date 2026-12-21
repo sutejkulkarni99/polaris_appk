@@ -1,11 +1,13 @@
 package com.quietpanel.app.data
 
 import android.content.Context
+import android.content.pm.PackageManager
 import android.util.Base64
 import android.util.Log
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.URLEncoder
@@ -14,7 +16,16 @@ import java.util.concurrent.TimeUnit
 
 class PanelRepository(context: Context, private val prefs: PanelPrefs) {
 
-    private val client = PolarisTls.createHttpClient(context)
+    data class ConnectionSnapshot(
+        val serverUrl: String,
+        val deviceId: String,
+        val lat: String = "",
+        val lon: String = "",
+        val useLocation: Boolean = true
+    )
+
+    private val appContext = context.applicationContext
+    private val client = PolarisTls.createHttpClient(appContext)
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val voiceExecutor = Executors.newSingleThreadExecutor()
     private val transitExecutor = Executors.newSingleThreadExecutor()
@@ -336,6 +347,49 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
         }
     }
 
+    fun enqueueOfflineShopping(action: String, itemName: String) {
+        val clean = itemName.trim()
+        if (clean.isBlank()) return
+        try {
+            val arr = try { JSONArray(prefs.offlineShoppingQueueJson) } catch (_: Exception) { JSONArray() }
+            arr.put(JSONObject().put("action", action).put("item", clean).put("ts", System.currentTimeMillis()))
+            prefs.offlineShoppingQueueJson = arr.toString()
+        } catch (_: Exception) {}
+    }
+
+    fun flushOfflineShoppingQueueAsync(callback: (Int) -> Unit = {}) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        val raw = prefs.offlineShoppingQueueJson
+        if (baseUrl.isEmpty() || raw == "[]" || raw.isBlank()) return
+        ioExecutor.execute {
+            val arr = try { JSONArray(raw) } catch (_: Exception) { JSONArray() }
+            if (arr.length() == 0) return@execute
+            val remaining = JSONArray()
+            var flushed = 0
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val act = o.optString("action", "")
+                val item = o.optString("item", "").trim()
+                if (act.isBlank() || item.isBlank()) continue
+                try {
+                    val payload = JSONObject().put("action", act).put("item", item)
+                        .toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+                    val req = Request.Builder()
+                        .url("$baseUrl/api/panel/shopping?device_id=" + enc(prefs.deviceId))
+                        .post(payload)
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) flushed++ else remaining.put(o)
+                    }
+                } catch (_: Exception) {
+                    remaining.put(o)
+                }
+            }
+            prefs.offlineShoppingQueueJson = remaining.toString()
+            if (flushed > 0) callback(flushed)
+        }
+    }
+
     fun runActionAsync(actionId: String, callback: (Boolean, String?) -> Unit) {
         val baseUrl = normalizeUrl(prefs.serverUrl)
         if (baseUrl.isEmpty()) { callback(false, "Polaris not configured"); return }
@@ -644,11 +698,36 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
 
     /** Live departures for the stops near this panel. */
     fun fetchTransitAsync(stop: String = "", arrivals: Boolean = false, callback: (JSONObject?) -> Unit) {
-        val baseUrl = normalizeUrl(prefs.serverUrl)
+        fetchTransitAsync(
+            snapshot = ConnectionSnapshot(
+                serverUrl = prefs.serverUrl,
+                deviceId = prefs.deviceId,
+                lat = prefs.lastLat,
+                lon = prefs.lastLon,
+                useLocation = prefs.useLocation
+            ),
+            stop = stop,
+            arrivals = arrivals,
+            callback = callback
+        )
+    }
+
+    /** Safe snapshot overload used by Setup Wizard so live prefs are never mutated mid-request. */
+    fun fetchTransitAsync(
+        snapshot: ConnectionSnapshot,
+        stop: String = "",
+        arrivals: Boolean = false,
+        callback: (JSONObject?) -> Unit
+    ) {
+        val baseUrl = normalizeUrl(snapshot.serverUrl)
         if (baseUrl.isEmpty()) { callback(null); return }
         transitExecutor.execute {
             try {
-                val url = "$baseUrl/api/panel/transit" + summaryQuery() + "&stop=" + enc(stop) + "&arr=" + (if (arrivals) "1" else "0")
+                val q = StringBuilder("?device_id=").append(enc(snapshot.deviceId))
+                if (snapshot.useLocation && snapshot.lat.isNotBlank() && snapshot.lon.isNotBlank()) {
+                    q.append("&lat=").append(snapshot.lat).append("&lon=").append(snapshot.lon)
+                }
+                val url = "$baseUrl/api/panel/transit$q&stop=" + enc(stop) + "&arr=" + (if (arrivals) "1" else "0")
                 slowClient.newCall(Request.Builder().url(url).build()).execute().use { resp ->
                     val o = try { JSONObject(resp.body?.string().orEmpty()) } catch (_: Exception) { null }
                     callback(if (resp.isSuccessful) o else null)
@@ -753,7 +832,9 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
             return
         }
         ioExecutor.execute {
-            val outFile = File(cacheDir, "QuietPanel-update.apk")
+            val updatesDir = File(cacheDir, "updates").apply { mkdirs() }
+            updatesDir.listFiles()?.forEach { it.delete() }
+            val outFile = File(updatesDir, "QuietPanel-update.apk")
             try {
                 val dlClient = slowClient.newBuilder()
                     .readTimeout(180, TimeUnit.SECONDS)
@@ -778,12 +859,21 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
                             inp.copyTo(out)
                         }
                     }
-                    if (outFile.length() > 1_000_000L) {
-                        callback(outFile, null)
-                    } else {
+                    if (outFile.length() <= 1_000_000L) {
                         outFile.delete()
                         callback(null, "Downloaded file is incomplete")
+                        return@execute
                     }
+                    val info = appContext.packageManager.getPackageArchiveInfo(
+                        outFile.absolutePath,
+                        PackageManager.GET_SIGNING_CERTIFICATES
+                    )
+                    if (info == null || info.packageName != appContext.packageName) {
+                        outFile.delete()
+                        callback(null, "Update package verification failed")
+                        return@execute
+                    }
+                    callback(outFile, null)
                 }
             } catch (e: Exception) {
                 outFile.delete()
@@ -834,7 +924,8 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
         var resolved = ""
         try {
             val url = "https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=$lat&lon=$lon&zoom=14&accept-language=${enc(prefs.language)}"
-            val req = Request.Builder().url(url).header("User-Agent", "QuietPanel/2.7").build()
+            val ua = "QuietPanel/${appVersion.ifBlank { "4.0" }}"
+            val req = Request.Builder().url(url).header("User-Agent", ua).build()
             geoClient.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) {
                     val addr = JSONObject(resp.body?.string().orEmpty()).optJSONObject("address")
@@ -879,8 +970,8 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
     private fun fetchOpenMeteoSync(): PanelSummary? {
         val pLat = if (prefs.useLocation) prefs.lastLat.toDoubleOrNull() else null
         val pLon = if (prefs.useLocation) prefs.lastLon.toDoubleOrNull() else null
-        val lat = pLat ?: prefs.standaloneLat.toDoubleOrNull() ?: 48.1351
-        val lon = pLon ?: prefs.standaloneLon.toDoubleOrNull() ?: 11.5820
+        val lat = pLat ?: prefs.standaloneLat.toDoubleOrNull() ?: return null
+        val lon = pLon ?: prefs.standaloneLon.toDoubleOrNull() ?: return null
         val wx = fetchOpenMeteoCoordsSync(lat, lon) ?: return null
         val city = if (pLat != null && pLon != null) {
             resolveLocalitySync(pLat, pLon).ifBlank { prefs.standaloneCity }
@@ -893,6 +984,12 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
             fetchedAtMs = System.currentTimeMillis(),
             source = DataSource.OPEN_METEO
         )
+    }
+
+    fun shutdown() {
+        ioExecutor.shutdownNow()
+        voiceExecutor.shutdownNow()
+        transitExecutor.shutdownNow()
     }
 
     private fun normalizeUrl(raw: String): String {

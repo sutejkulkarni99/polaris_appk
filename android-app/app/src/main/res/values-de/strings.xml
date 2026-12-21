@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Quiet Panel</string>
+    <string name="waiting_weather">Warte auf Wetterdaten</string>
+    <string name="tap_to_return">Tippen zum Zurückkehren</string>
+    <string name="deck_weather">Wetter</string>
+    <string name="deck_commute">Abfahrt</string>
+    <string name="deck_quick">Schnell</string>
+    <string name="btn_save">Speichern</string>
+    <string name="btn_cancel">Abbrechen</string>
+    <string name="btn_close">Schließen</string>
+    <string name="btn_back">Zurück</string>
+    <string name="title_command_center">Steuerzentrale</string>
+    <string name="title_settings">Einstellungen</string>
+    <string name="title_smart_home">Smart Home</string>
+    <string name="title_timers">Timer &amp; Wecker</string>
+    <string name="title_shopping">Einkaufsliste</string>
+    <string name="title_health">Systemstatus</string>
+    <string name="title_agenda">Nächste Termine</string>
+    <string name="section_display">Anzeige &amp; Design</string>
+    <string name="section_voice">Sprache &amp; Audio</string>
+    <string name="section_commute">Pendeln &amp; ÖPNV</string>
+    <string name="section_server">Server &amp; Verbindung</string>
+    <string name="section_diagnostics">Hardware- &amp; Display-Diagnose</string>
+    <string name="status_connected">Verbunden</string>
+    <string name="status_offline">Offline</string>
+    <string name="status_nominal">Alle Systeme laufen normal</string>
+    <string name="action_undo">Rückgängig</string>
+    <string name="leave_alert_title">Losgeh-Erinnerung</string>
+    <string name="check_departure">Abfahrt prüfen</string>
+    <string name="im_leaving">Ich gehe los</string>
+</resources>

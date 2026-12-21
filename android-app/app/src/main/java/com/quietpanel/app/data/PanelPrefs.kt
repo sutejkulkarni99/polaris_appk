@@ -64,15 +64,15 @@ class PanelPrefs(context: Context) {
         set(v) = prefs.edit().putBoolean("fallback_open_meteo", v).apply()
 
     var standaloneCity: String
-        get() = prefs.getString("standalone_city", "Erlangen") ?: "Erlangen"
+        get() = prefs.getString("standalone_city", "") ?: ""
         set(v) = prefs.edit().putString("standalone_city", v.trim()).apply()
 
     var standaloneLat: String
-        get() = prefs.getString("standalone_lat", "49.5897") ?: "49.5897"
+        get() = prefs.getString("standalone_lat", "") ?: ""
         set(v) = prefs.edit().putString("standalone_lat", v.trim()).apply()
 
     var standaloneLon: String
-        get() = prefs.getString("standalone_lon", "11.0078") ?: "11.0078"
+        get() = prefs.getString("standalone_lon", "") ?: ""
         set(v) = prefs.edit().putString("standalone_lon", v.trim()).apply()
 
     var telemetryEnabled: Boolean
@@ -125,11 +125,6 @@ class PanelPrefs(context: Context) {
         get() = prefs.getFloat("wake_conf2", 0.85f).coerceIn(0.2f, 0.9f)
         set(v) = prefs.edit().putFloat("wake_conf2", v.coerceIn(0.2f, 0.9f)).apply()
 
-    /** true = only "hey / hello / ok Polaris" wakes the panel (far fewer false wakes); false = plain "Polaris" too */
-    var wakeNeedsLead: Boolean
-        get() = prefs.getBoolean("wake_needs_lead", true)
-        set(v) = prefs.edit().putBoolean("wake_needs_lead", v).apply()
-
     var speakReplies: Boolean
         get() = prefs.getBoolean("speak_replies", true)
         set(v) = prefs.edit().putBoolean("speak_replies", v).apply()
@@ -146,10 +141,6 @@ class PanelPrefs(context: Context) {
     var transitEndHour: Int
         get() = prefs.getInt("transit_end_h", 10).coerceIn(0, 24)
         set(v) = prefs.edit().putInt("transit_end_h", v.coerceIn(0, 24)).apply()
-
-    var transitDurSec: Int
-        get() = prefs.getInt("transit_dur_sec", 20).coerceIn(5, 300)
-        set(v) = prefs.edit().putInt("transit_dur_sec", v.coerceIn(5, 300)).apply()
 
     var morningBriefing: Boolean
         get() = prefs.getBoolean("morning_briefing", true)
@@ -307,8 +298,8 @@ class PanelPrefs(context: Context) {
 
     // ---- v3.0: mode, wake audio sharing, leaving routine ----
     var mode: String
-        get() = if (prefs.getString("mode", "dev") == "casual") "casual" else "dev"
-        set(v) = prefs.edit().putString("mode", if (v == "casual") "casual" else "dev").apply()
+        get() = if (prefs.getString("mode", "casual") == "dev") "dev" else "casual"
+        set(v) = prefs.edit().putString("mode", if (v == "dev") "dev" else "casual").apply()
 
     val isDev: Boolean get() = mode == "dev"
 
@@ -327,4 +318,42 @@ class PanelPrefs(context: Context) {
     var leaveLightsAtMs: Long
         get() = prefs.getLong("leave_lights_at_ms", 0L)
         set(v) = prefs.edit().putLong("leave_lights_at_ms", v).apply()
+
+    // ---- v4.0: OLED/LCD display mode, themes, clock style, pinned action, offline shopping queue ----
+    var displayMode: String
+        get() = when (prefs.getString("display_mode", "auto")?.trim()?.lowercase()) {
+            "oled" -> "oled"
+            "lcd" -> "lcd"
+            else -> "auto"
+        }
+        set(v) = prefs.edit().putString("display_mode", v.trim().lowercase()).apply()
+
+    var clockStyle: String
+        get() = when (prefs.getString("clock_style", "swiss")?.trim()?.lowercase()) {
+            "mono" -> "mono"
+            "hairline" -> "hairline"
+            else -> "swiss"
+        }
+        set(v) = prefs.edit().putString("clock_style", v.trim().lowercase()).apply()
+
+    var accentTheme: String
+        get() = when (prefs.getString("accent_theme", "brass")?.trim()?.lowercase()) {
+            "ice" -> "ice"
+            "emerald" -> "emerald"
+            "paper" -> "paper"
+            else -> "brass"
+        }
+        set(v) = prefs.edit().putString("accent_theme", v.trim().lowercase()).apply()
+
+    var antiRetentionEnabled: Boolean
+        get() = prefs.getBoolean("lcd_anti_retention", true)
+        set(v) = prefs.edit().putBoolean("lcd_anti_retention", v).apply()
+
+    var pinnedActionId: String
+        get() = prefs.getString("pinned_action_id", "") ?: ""
+        set(v) = prefs.edit().putString("pinned_action_id", v.trim()).apply()
+
+    var offlineShoppingQueueJson: String
+        get() = prefs.getString("offline_shopping_queue", "[]") ?: "[]"
+        set(v) = prefs.edit().putString("offline_shopping_queue", v).apply()
 }

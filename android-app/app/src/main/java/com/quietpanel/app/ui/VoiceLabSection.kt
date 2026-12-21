@@ -25,6 +25,10 @@ class VoiceLabSection(
 ) {
     private val main = Handler(Looper.getMainLooper())
 
+    fun cancel() {
+        main.removeCallbacksAndMessages(null)
+    }
+
     private fun dp(v: Int): Int = PanelSheet.dp(context, v)
     private fun col(id: Int): Int = ContextCompat.getColor(context, id)
 
