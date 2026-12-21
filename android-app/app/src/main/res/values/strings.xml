@@ -29,4 +29,27 @@
     <string name="leave_alert_title">Leave-in Alert</string>
     <string name="check_departure">Check departure</string>
     <string name="im_leaving">I\'m leaving</string>
+    <string name="link_title">Link to Polaris</string>
+    <string name="link_server_url">Server URL</string>
+    <string name="link_device_name">Device name</string>
+    <string name="link_code">6-digit code</string>
+    <string name="link_name_hint">Use the same name as before to keep this device\'s history.</string>
+    <string name="link_submit">Link</string>
+    <string name="link_skip">Skip</string>
+    <string name="link_needs_relink">Needs re-linking</string>
+    <string name="account_section">Account</string>
+    <string name="account_not_linked">Not linked – Link this device</string>
+    <string name="account_signed_in">Signed in as %1$s (%2$s)</string>
+    <string name="account_relink">Re-link</string>
+    <string name="mode_admin_set">Mode: %1$s (set by admin)</string>
+    <string name="shop_plan_trip">Plan trip</string>
+    <string name="shop_clear_trip">Clear trip</string>
+    <string name="shop_my_shops">My shops</string>
+    <string name="shop_when_now">Now</string>
+    <string name="shop_when_evening">This evening</string>
+    <string name="shop_when_tomorrow">Tomorrow</string>
+    <string name="shop_confirm">Confirm</string>
+    <string name="shop_max_six">Choose up to 6 shops in route order</string>
+    <string name="shop_trip_today">Trip today</string>
+    <string name="shop_trip_tonight">Trip tonight</string>
 </resources>

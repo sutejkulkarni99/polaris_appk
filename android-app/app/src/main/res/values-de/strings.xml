@@ -29,4 +29,27 @@
     <string name="leave_alert_title">Losgeh-Erinnerung</string>
     <string name="check_departure">Abfahrt prüfen</string>
     <string name="im_leaving">Ich gehe los</string>
+    <string name="link_title">Mit Polaris verbinden</string>
+    <string name="link_server_url">Server-Adresse</string>
+    <string name="link_device_name">Gerätename</string>
+    <string name="link_code">6-stelliger Code</string>
+    <string name="link_name_hint">Denselben Namen wie zuvor verwenden, um den Verlauf zu behalten.</string>
+    <string name="link_submit">Verbinden</string>
+    <string name="link_skip">Überspringen</string>
+    <string name="link_needs_relink">Neu verbinden nötig</string>
+    <string name="account_section">Konto</string>
+    <string name="account_not_linked">Nicht verbunden – Gerät verknüpfen</string>
+    <string name="account_signed_in">Angemeldet als %1$s (%2$s)</string>
+    <string name="account_relink">Neu verknüpfen</string>
+    <string name="mode_admin_set">Modus: %1$s (vom Admin festgelegt)</string>
+    <string name="shop_plan_trip">Einkauf planen</string>
+    <string name="shop_clear_trip">Tour löschen</string>
+    <string name="shop_my_shops">Meine Läden</string>
+    <string name="shop_when_now">Jetzt</string>
+    <string name="shop_when_evening">Heute Abend</string>
+    <string name="shop_when_tomorrow">Morgen</string>
+    <string name="shop_confirm">Bestätigen</string>
+    <string name="shop_max_six">Bis zu 6 Läden in Reihenfolge wählen</string>
+    <string name="shop_trip_today">Einkauf heute</string>
+    <string name="shop_trip_tonight">Einkauf heute Abend</string>
 </resources>

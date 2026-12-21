@@ -11,8 +11,11 @@ android {
         applicationId = "com.quietpanel.app"
         minSdk = 28
         targetSdk = 34
-        versionCode = 15
-        versionName = "4.0.1"
+        versionCode = 16
+        versionName = "4.1.0"
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
     }
 
     // Fixed debug key in the repo so every CI build can update the installed app (no uninstall needed)

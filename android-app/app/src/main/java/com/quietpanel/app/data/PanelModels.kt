@@ -27,7 +27,18 @@ data class PanelSummary(
     val serverMetrics: ServerMetrics? = null,
     val nextEvent: CalendarEvent? = null,
     val todayEvents: List<CalendarEvent> = emptyList(),
-    val shoppingCount: Int? = null
+    val shoppingCount: Int? = null,
+    val account: PanelAccount? = null,
+    val experimentOff: Boolean = false
+)
+
+data class PanelAccount(
+    val id: String,
+    val name: String,
+    val role: String,
+    val mode: String,
+    val channel: String,
+    val shops: List<String>
 )
 
 data class ServerMetrics(
@@ -149,6 +160,51 @@ data class ShoppingItem(
     val completed: Boolean = false
 )
 
+data class ShopItem(
+    val uid: String,
+    val text: String,
+    val why: String = ""
+)
+
+data class ShopTrip(
+    val date: String,
+    val hour: Int,
+    val whenLabel: String,
+    val markets: List<String>
+)
+
+data class ShopGroup(
+    val market: String,
+    val items: List<ShopItem>
+)
+
+data class ShopState(
+    val user: String,
+    val entity: String,
+    val items: List<ShopItem>,
+    val markets: List<String>,
+    val trip: ShopTrip?,
+    val groups: List<ShopGroup>,
+    val warn: List<String>
+) {
+    companion object {
+        val ALLOWED_SHOPS = listOf(
+            "Aldi Süd",
+            "Aldi Nord",
+            "Lidl",
+            "Kaufland",
+            "Rewe",
+            "Edeka",
+            "Netto",
+            "Penny",
+            "Norma",
+            "dm",
+            "Rossmann",
+            "Müller"
+        )
+    }
+}
+
 object PanelJsonParser {
 
     fun parsePolarisSummary(jsonStr: String, fetchedAtMs: Long = System.currentTimeMillis()): PanelSummary {
@@ -208,6 +264,9 @@ object PanelJsonParser {
             else -> null
         }
 
+        val account = parseAccount(root.optJSONObject("account"))
+        val experimentOff = root.optBoolean("experiment_off", false)
+
         return PanelSummary(
             actions = actions,
             announce = announce,
@@ -229,7 +288,117 @@ object PanelJsonParser {
             serverMetrics = serverMetrics,
             nextEvent = nextEvent,
             todayEvents = todayEvents,
-            shoppingCount = shoppingCount
+            shoppingCount = shoppingCount,
+            account = account,
+            experimentOff = experimentOff
+        )
+    }
+
+    fun parseAccount(o: JSONObject?): PanelAccount? {
+        if (o == null) return null
+        val id = o.optString("id", "").trim()
+        val name = o.optString("name", "").trim()
+        if (id.isEmpty() && name.isEmpty()) return null
+        val shops = mutableListOf<String>()
+        val shopsArr = o.optJSONArray("shops")
+        if (shopsArr != null) {
+            for (i in 0 until shopsArr.length()) {
+                val s = shopsArr.optString(i, "").trim()
+                if (s.isNotBlank()) shops.add(s)
+            }
+        }
+        return PanelAccount(
+            id = id,
+            name = name.ifBlank { id },
+            role = o.optString("role", "").trim(),
+            mode = o.optString("mode", "").trim().lowercase(),
+            channel = o.optString("channel", "").trim().lowercase(),
+            shops = shops
+        )
+    }
+
+    fun parseShopState(o: JSONObject): ShopState {
+        val items = mutableListOf<ShopItem>()
+        val itemsArr = o.optJSONArray("items")
+        if (itemsArr != null) {
+            for (i in 0 until itemsArr.length()) {
+                val it = itemsArr.optJSONObject(i) ?: continue
+                val uid = it.optString("uid", "").trim()
+                val text = it.optString("text", "").trim()
+                if (text.isNotBlank()) {
+                    items.add(ShopItem(uid = uid.ifBlank { text }, text = text, why = it.optString("why", "").trim()))
+                }
+            }
+        }
+
+        val markets = mutableListOf<String>()
+        val mArr = o.optJSONArray("markets")
+        if (mArr != null) {
+            for (i in 0 until mArr.length()) {
+                val s = mArr.optString(i, "").trim()
+                if (s.isNotBlank()) markets.add(s)
+            }
+        }
+
+        val tripObj = o.optJSONObject("trip")
+        val trip = if (tripObj != null) {
+            val tMarkets = mutableListOf<String>()
+            val tmArr = tripObj.optJSONArray("markets")
+            if (tmArr != null) {
+                for (i in 0 until tmArr.length()) {
+                    val s = tmArr.optString(i, "").trim()
+                    if (s.isNotBlank()) tMarkets.add(s)
+                }
+            }
+            ShopTrip(
+                date = tripObj.optString("date", "").trim(),
+                hour = tripObj.optInt("hour", 0),
+                whenLabel = tripObj.optString("when", "").trim(),
+                markets = tMarkets
+            )
+        } else null
+
+        val groups = mutableListOf<ShopGroup>()
+        val gArr = o.optJSONArray("groups")
+        if (gArr != null) {
+            for (i in 0 until gArr.length()) {
+                val go = gArr.optJSONObject(i) ?: continue
+                val market = go.optString("market", "").trim()
+                val gItems = mutableListOf<ShopItem>()
+                val giArr = go.optJSONArray("items")
+                if (giArr != null) {
+                    for (j in 0 until giArr.length()) {
+                        val io = giArr.optJSONObject(j) ?: continue
+                        val uid = io.optString("uid", "").trim()
+                        val text = io.optString("text", "").trim()
+                        if (text.isNotBlank()) {
+                            gItems.add(ShopItem(uid = uid.ifBlank { text }, text = text, why = io.optString("why", "").trim()))
+                        }
+                    }
+                }
+                if (market.isNotBlank() || gItems.isNotEmpty()) {
+                    groups.add(ShopGroup(market = market, items = gItems))
+                }
+            }
+        }
+
+        val warn = mutableListOf<String>()
+        val wArr = o.optJSONArray("warn")
+        if (wArr != null) {
+            for (i in 0 until wArr.length()) {
+                val s = wArr.optString(i, "").trim()
+                if (s.isNotBlank()) warn.add(s)
+            }
+        }
+
+        return ShopState(
+            user = o.optString("user", "").trim(),
+            entity = o.optString("entity", "").trim(),
+            items = items,
+            markets = markets,
+            trip = trip,
+            groups = groups,
+            warn = warn
         )
     }
 

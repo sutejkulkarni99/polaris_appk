@@ -36,6 +36,8 @@ class SettingsDialog(
     private val latestCode: Int = 0,
     private val updateChannel: String = "stable",
     private val onInstallUpdate: () -> Unit = {},
+    private val onLinkDevice: () -> Unit = {},
+    private val onOpenMyShops: () -> Unit = {},
     private val actions: List<PanelAction> = emptyList(),
     private val onDismissed: () -> Unit = {},
     private val onSaved: () -> Unit
@@ -198,6 +200,74 @@ class SettingsDialog(
             wrap.addView(row)
             return wrap
         }
+
+        // ---- 0. Account ----
+        sheet.container.addView(PanelSheet.sectionTitle(context, context.getString(R.string.account_section), topDp = 4))
+        val secAccount = bentoCard()
+        if (prefs.needsRelink && prefs.panelToken.isNotBlank()) {
+            secAccount.addView(TextView(context).apply {
+                text = "● ${context.getString(R.string.link_needs_relink)}"
+                textSize = 11.5f
+                typeface = Typeface.MONOSPACE
+                setTextColor(col(R.color.danger_text))
+                setBackgroundResource(R.drawable.bg_badge_err)
+                setPadding(dp(10), dp(5), dp(10), dp(5))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8) }
+            })
+        }
+        if (prefs.panelToken.isBlank()) {
+            secAccount.addView(PanelSheet.pill(context, context.getString(R.string.account_not_linked), active = true) {
+                saved = true
+                sheet.dismiss()
+                onLinkDevice()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(38)
+                )
+            })
+        } else {
+            val acctObj = try {
+                if (prefs.accountUserJson.isNotBlank()) JSONObject(prefs.accountUserJson) else null
+            } catch (_: Exception) { null }
+            val acctName = acctObj?.optString("name", "")?.ifBlank { acctObj.optString("id", "User") } ?: "User"
+            val acctRole = acctObj?.optString("role", "")?.ifBlank { "member" } ?: "member"
+            val acctRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            acctRow.addView(TextView(context).apply {
+                text = context.getString(R.string.account_signed_in, acctName, acctRole)
+                textSize = 13f
+                setTextColor(col(R.color.fg_primary))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(8)
+                }
+            })
+            acctRow.addView(PanelSheet.pill(context, context.getString(R.string.account_relink), active = false) {
+                saved = true
+                sheet.dismiss()
+                onLinkDevice()
+            }.apply {
+                setPadding(dp(14), 0, dp(14), 0)
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(36)))
+            secAccount.addView(acctRow)
+
+            secAccount.addView(PanelSheet.pill(context, context.getString(R.string.shop_my_shops), active = false) {
+                saved = true
+                sheet.dismiss()
+                onOpenMyShops()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(36)
+                ).apply { topMargin = dp(8) }
+            })
+        }
+        sheet.container.addView(secAccount)
 
         // ---- 1. Display & Theme (OLED / LCD, Clock Style, Accent Theme) ----
         var selectedDisplayMode = prefs.displayMode
@@ -485,30 +555,51 @@ class SettingsDialog(
         secServer.addView(editPin)
         sheet.container.addView(secServer)
 
-        val modePill = PanelSheet.pill(context, "Mode: Developer ⇄ Everyday", active = false) {
-            val next = if (prefs.isDev) "casual" else "dev"
-            prefs.mode = next
-            repository.setDevicePrefsAsync(JSONObject().put("mode", next))
-            Toast.makeText(
-                context,
-                if (next == "dev") "Developer mode enabled" else "Everyday mode enabled",
-                Toast.LENGTH_SHORT
-            ).show()
-            saved = true
-            sheet.dismiss()
-            onSaved()
-        }.apply {
-            textSize = 11.5f
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                topMargin = dp(8)
-                bottomMargin = dp(6)
+        val adminMode = prefs.accountMode
+        if (adminMode != null) {
+            val modeLabel = if (adminMode == "dev") "Developer" else "Casual"
+            val modeReadOnly = TextView(context).apply {
+                text = context.getString(R.string.mode_admin_set, modeLabel)
+                textSize = 12f
+                typeface = Typeface.MONOSPACE
+                setTextColor(col(R.color.fg_muted))
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    topMargin = dp(8)
+                    bottomMargin = dp(6)
+                }
             }
+            sheet.container.addView(modeReadOnly)
+        } else {
+            val modePill = PanelSheet.pill(context, "Mode: Developer ⇄ Everyday", active = false) {
+                val next = if (prefs.isDev) "casual" else "dev"
+                prefs.mode = next
+                repository.setDevicePrefsAsync(JSONObject().put("mode", next))
+                Toast.makeText(
+                    context,
+                    if (next == "dev") "Developer mode enabled" else "Everyday mode enabled",
+                    Toast.LENGTH_SHORT
+                ).show()
+                saved = true
+                sheet.dismiss()
+                onSaved()
+            }.apply {
+                textSize = 11.5f
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    topMargin = dp(8)
+                    bottomMargin = dp(6)
+                }
+            }
+            sheet.container.addView(modePill)
         }
-        sheet.container.addView(modePill)
 
         // Sticky Bottom Save / Cancel Bar
         val footerBar = LinearLayout(context).apply {
@@ -577,6 +668,9 @@ class SettingsDialog(
                         .put("leave_checklist", prefs.leaveChecklist)
                         .put("leave_delay_min", prefs.leaveDelayMin)
                 )
+            }
+            if (prefs.panelToken.isNotBlank()) {
+                repository.uploadProfileAsync(force = true)
             }
 
             saved = true

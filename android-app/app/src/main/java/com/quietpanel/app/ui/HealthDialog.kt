@@ -74,6 +74,22 @@ class HealthDialog(
         )
 
         // Down services / status banner
+        val prefs = PanelPrefs(context)
+        if (prefs.needsRelink && prefs.panelToken.isNotBlank()) {
+            sheet.container.addView(
+                TextView(context).apply {
+                    text = "● ${context.getString(R.string.link_needs_relink)}"
+                    textSize = 12.5f
+                    typeface = Typeface.MONOSPACE
+                    setTextColor(col(R.color.danger_text))
+                    setBackgroundResource(R.drawable.bg_badge_err)
+                    setPadding(dp(12), dp(8), dp(12), dp(8))
+                },
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(8)
+                }
+            )
+        }
         if (summary?.source != DataSource.POLARIS) {
             sheet.container.addView(
                 TextView(context).apply {
@@ -232,7 +248,6 @@ class HealthDialog(
         }
 
         // Hardware & Display Diagnostics card
-        val prefs = PanelPrefs(context)
         val detected = DisplayProfileManager.detectPanel(context)
         val resolvedType = DisplayProfileManager.resolvePanelType(
             context,

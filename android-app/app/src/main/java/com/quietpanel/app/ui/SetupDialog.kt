@@ -11,6 +11,7 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.text.InputFilter
 import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
@@ -75,12 +76,12 @@ class SetupDialog(
             }
         )
 
-        var step = 1
+        var step = 0
         var selectedLang = prefs.language
         var selectedMode = prefs.mode
         var selectedDisplayMode = prefs.displayMode
         var serverUrl = prefs.serverUrl.ifBlank { PanelPrefs.BUILTIN_URLS.first() }
-        var deviceId = if (prefs.deviceId == "panel") "" else prefs.deviceId
+        var deviceId = PairDialog.defaultDeviceName(prefs)
         var room = prefs.room
         val (gb, is64) = deviceInfo()
         val suggestLocal = gb >= 5.5 && is64
@@ -96,7 +97,7 @@ class SetupDialog(
         val headerRow = PanelSheet.header(
             context = activity,
             title = "Quiet Panel Setup",
-            subtitle = "Step 1 of 3 · Hub & Voice",
+            subtitle = activity.getString(R.string.link_title),
             onClose = {
                 sheet.dismiss()
                 onDone()
@@ -116,18 +117,18 @@ class SetupDialog(
             }
         }
         val stepPills = mutableListOf<TextView>()
-        val stepNames = listOf("1 · Hub", "2 · Location", "3 · Transit")
+        val stepNames = listOf("1 · Link", "2 · Hub", "3 · Location", "4 · Transit")
         stepNames.forEachIndexed { idx, name ->
             val tv = TextView(activity).apply {
                 text = name
-                textSize = 11.5f
+                textSize = 11f
                 gravity = Gravity.CENTER
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
             stepPills.add(tv)
             stepStrip.addView(tv, LinearLayout.LayoutParams(0, dp(30), 1f).apply {
-                if (idx < stepNames.lastIndex) marginEnd = dp(6)
+                if (idx < stepNames.lastIndex) marginEnd = dp(5)
             })
         }
         sheet.container.addView(stepStrip)
@@ -212,17 +213,162 @@ class SetupDialog(
         renderStep = {
             stepBody.removeAllViews()
             headerSubtitleTv.text = when (step) {
-                1 -> "Step 1 of 3 · Hub & Language"
-                2 -> "Step 2 of 3 · Location Mode"
-                else -> "Step 3 of 3 · Transit & Pace"
+                0 -> activity.getString(R.string.link_title)
+                1 -> "Step 2 of 4 · Hub & Language"
+                2 -> "Step 3 of 4 · Location Mode"
+                else -> "Step 4 of 4 · Transit & Pace"
             }
             stepPills.forEachIndexed { idx, tv ->
-                val active = (idx + 1) == step
+                val active = idx == step
                 tv.setBackgroundResource(if (active) R.drawable.bg_pill_active else R.drawable.bg_pill)
                 tv.setTextColor(col(if (active) R.color.accent else R.color.fg_muted))
             }
 
             when (step) {
+                0 -> {
+                    val linkCard = bentoBox()
+                    linkCard.addView(TextView(activity).apply {
+                        text = activity.getString(R.string.link_server_url)
+                        textSize = 12f
+                        setTextColor(col(R.color.fg_muted))
+                        setPadding(0, 0, 0, dp(6))
+                    })
+                    val editUrl = field(
+                        PanelPrefs.BUILTIN_URLS.first(),
+                        serverUrl,
+                        InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+                    ).apply { typeface = Typeface.MONOSPACE }
+                    linkCard.addView(editUrl, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(40)).apply {
+                        bottomMargin = dp(10)
+                    })
+
+                    linkCard.addView(TextView(activity).apply {
+                        text = activity.getString(R.string.link_device_name)
+                        textSize = 12f
+                        setTextColor(col(R.color.fg_muted))
+                        setPadding(0, 0, 0, dp(6))
+                    })
+                    val editName = field("op6t", deviceId).apply { typeface = Typeface.MONOSPACE }
+                    linkCard.addView(editName, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(40)).apply {
+                        bottomMargin = dp(4)
+                    })
+                    linkCard.addView(TextView(activity).apply {
+                        text = activity.getString(R.string.link_name_hint)
+                        textSize = 11.5f
+                        setTextColor(col(R.color.fg_muted))
+                        setPadding(0, 0, 0, dp(10))
+                    })
+
+                    linkCard.addView(TextView(activity).apply {
+                        text = activity.getString(R.string.link_code)
+                        textSize = 12f
+                        setTextColor(col(R.color.fg_muted))
+                        setPadding(0, 0, 0, dp(6))
+                    })
+                    val editCode = field("123456", "", InputType.TYPE_CLASS_NUMBER).apply {
+                        typeface = Typeface.MONOSPACE
+                        filters = arrayOf(InputFilter.LengthFilter(6))
+                    }
+                    linkCard.addView(editCode, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(40)))
+
+                    val errTv = TextView(activity).apply {
+                        textSize = 12f
+                        setTextColor(col(R.color.danger_text))
+                        visibility = View.GONE
+                        setPadding(0, dp(8), 0, 0)
+                    }
+                    linkCard.addView(errTv)
+                    stepBody.addView(linkCard)
+
+                    val footer = LinearLayout(activity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.END
+                    }
+                    footer.addView(
+                        PanelSheet.pill(activity, activity.getString(R.string.link_skip), active = false) {
+                            serverUrl = editUrl.text.toString().trim().ifBlank { serverUrl }
+                            deviceId = editName.text.toString().trim().ifBlank { deviceId }
+                            step = 1
+                            renderStep()
+                        }.apply { setPadding(dp(16), 0, dp(16), 0) },
+                        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(38)).apply { marginEnd = dp(8) }
+                    )
+                    lateinit var linkBtn: TextView
+                    linkBtn = PanelSheet.pill(activity, activity.getString(R.string.link_submit), active = true) {
+                        val u = editUrl.text.toString().trim()
+                        val n = editName.text.toString().trim()
+                        val c = editCode.text.toString().trim()
+                        if (u.isBlank() || n.isBlank() || c.length != 6) {
+                            errTv.text = "Enter server URL, device name, and 6-digit code."
+                            errTv.visibility = View.VISIBLE
+                            return@pill
+                        }
+                        errTv.visibility = View.GONE
+                        linkBtn.isEnabled = false
+                        linkBtn.text = "Linking…"
+                        repository.pairDeviceAsync(u, c, n) { res ->
+                            main.post {
+                                if (!res.ok) {
+                                    linkBtn.isEnabled = true
+                                    linkBtn.text = activity.getString(R.string.link_submit)
+                                    errTv.text = res.error
+                                    errTv.visibility = View.VISIBLE
+                                    return@post
+                                }
+                                serverUrl = u
+                                deviceId = res.deviceId
+                                prefs.serverUrl = u
+                                prefs.panelToken = res.token
+                                prefs.deviceId = res.deviceId
+                                prefs.accountUserJson = res.userJson?.toString().orEmpty()
+                                prefs.experimentOff = res.experimentOff
+                                prefs.needsRelink = false
+
+                                repository.fetchProfileAsync { settings, _, _ ->
+                                    val restored = if (settings != null) prefs.applyProfile(settings) else emptySet()
+                                    main.post {
+                                        selectedLang = prefs.language
+                                        selectedMode = prefs.effectiveMode
+                                        selectedDisplayMode = prefs.displayMode
+                                        room = prefs.room
+                                        selectedProfile = prefs.profile
+                                        fixedPos = prefs.fixedPosition
+                                        selectedPace = prefs.walkPace
+                                        posLabel = prefs.posLabel
+                                        posLat = prefs.standaloneLat.toDoubleOrNull() ?: posLat
+                                        posLon = prefs.standaloneLon.toDoubleOrNull() ?: posLon
+
+                                        val skipHub = restored.any { it in setOf("voice_lang", "display_mode", "profile", "room", "mode") }
+                                        val skipLoc = restored.any { it in setOf("fixed_position", "pos_label", "standalone_lat", "standalone_lon") }
+                                        val skipTransit = restored.any { it in setOf("walk_pace", "transit_start_h", "transit_hidden_lines") }
+
+                                        val nextStep = when {
+                                            !skipHub -> 1
+                                            !skipLoc -> 2
+                                            !skipTransit -> 3
+                                            else -> 4
+                                        }
+                                        if (nextStep == 4) {
+                                            prefs.setupDone = true
+                                            sheet.dismiss()
+                                            onDone()
+                                        } else {
+                                            step = nextStep
+                                            if (step == 3) fetchStopsForStep3()
+                                            renderStep()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }.apply {
+                        typeface = Typeface.DEFAULT_BOLD
+                        setPadding(dp(20), 0, dp(20), 0)
+                    }
+                    footer.addView(linkBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(38)))
+                    stepBody.addView(footer)
+                }
+
                 1 -> {
                     val langCard = bentoBox()
                     langCard.addView(TextView(activity).apply {
@@ -824,9 +970,11 @@ class SetupDialog(
                             prefs.room = room
                             prefs.profile = selectedProfile
                             prefs.language = selectedLang
-                            prefs.mode = selectedMode
+                            if (prefs.accountMode == null) {
+                                prefs.mode = selectedMode
+                            }
                             prefs.displayMode = selectedDisplayMode
-                            prefs.shareWakeAudio = (selectedMode == "dev")
+                            prefs.shareWakeAudio = (prefs.effectiveMode == "dev")
                             prefs.fixedPosition = fixedPos
                             prefs.useLocation = true
                             prefs.walkPace = selectedPace
@@ -836,7 +984,9 @@ class SetupDialog(
                                 .put("room", prefs.room)
                                 .put("lang", prefs.language)
                                 .put("pace", prefs.walkPace)
-                                .put("mode", prefs.mode)
+                            if (prefs.accountMode == null) {
+                                body.put("mode", prefs.mode)
+                            }
                             if (pinnedStops.isNotEmpty()) {
                                 body.put("pins", JSONArray(pinnedStops.toList()))
                             }
@@ -858,6 +1008,9 @@ class SetupDialog(
                             }
                             prefs.setupDone = true
                             repository.setDevicePrefsAsync(body)
+                            if (prefs.panelToken.isNotBlank()) {
+                                repository.uploadProfileAsync(force = true)
+                            }
                             sheet.dismiss()
                             onDone()
                         }.apply {

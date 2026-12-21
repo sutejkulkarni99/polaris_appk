@@ -28,6 +28,7 @@ import com.quietpanel.app.R
 import com.quietpanel.app.data.PanelJsonParser
 import com.quietpanel.app.data.PanelPrefs
 import com.quietpanel.app.data.PanelSummary
+import com.quietpanel.app.data.ShopState
 import com.quietpanel.app.data.SmartDevice
 import com.quietpanel.app.databinding.ActivityMainBinding
 import com.quietpanel.app.voice.TimeKeeper
@@ -51,7 +52,9 @@ class ClockWeatherController(
     private val onCheckEventCommute: (String) -> Unit = {},
     private val onRunPinnedAction: () -> Unit = {},
     private val pinnedActionLabel: () -> String? = { null },
-    private val isSharingAudio: () -> Boolean = { false }
+    private val isSharingAudio: () -> Boolean = { false },
+    private val onOpenShoppingSheet: () -> Unit = {},
+    private val shopTripState: () -> ShopState? = { null }
 ) {
 
     enum class Scene { CLOCK, WEATHER }
@@ -948,6 +951,7 @@ class ClockWeatherController(
         val sharingAudio = isSharingAudio()
 
         val leaveText = leavingLabel?.invoke()
+        val tripCardText = buildTodayTripCardText(shopTripState())
         val structKey = buildString {
             append(activeTimer?.id ?: -1L).append(':').append(activeTimer?.paused ?: false)
             append('|')
@@ -958,6 +962,8 @@ class ClockWeatherController(
             append(pinnedLabel ?: "")
             append('|')
             append(sharingAudio)
+            append('|')
+            append(tripCardText ?: "")
         }
 
         if (structKey == quickStructureKey && quickTimerCountdownTv != null && activeTimer != null && activeTimer.id == quickTimerTargetId) {
@@ -1145,6 +1151,37 @@ class ClockWeatherController(
         }
         container.addView(bulbRow)
 
+        if (tripCardText != null) {
+            val tripRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundResource(R.drawable.bg_callout)
+                setPadding(dp(12), dp(9), dp(12), dp(9))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(10) }
+                setOnClickListener { v ->
+                    v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    onOpenShoppingSheet()
+                }
+            }
+            tripRow.addView(TextView(context).apply {
+                text = tripCardText
+                textSize = 12.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(accentColor)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+            tripRow.addView(TextView(context).apply {
+                text = "›"
+                textSize = 14f
+                setTextColor(mutedColor)
+            })
+            container.addView(tripRow)
+        }
+
         // Controls shortcut + optional pinned favorite action row
         val footRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1284,5 +1321,26 @@ class ClockWeatherController(
                 .setInterpolator(LinearInterpolator())
                 .start()
         }
+    }
+
+    private fun buildTodayTripCardText(state: ShopState?): String? {
+        val trip = state?.trip ?: return null
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        if (trip.date != today) return null
+        val prefix = if (trip.whenLabel.equals("evening", ignoreCase = true) || trip.hour >= 17) {
+            context.getString(R.string.shop_trip_tonight)
+        } else {
+            context.getString(R.string.shop_trip_today)
+        }
+        val parts = if (trip.markets.isNotEmpty()) {
+            trip.markets.map { market ->
+                val count = state.groups.firstOrNull { it.market.equals(market, ignoreCase = true) }?.items?.size ?: 0
+                "$market $count"
+            }
+        } else {
+            state.groups.map { "${it.market} ${it.items.size}" }
+        }
+        if (parts.isEmpty()) return null
+        return "$prefix: ${parts.joinToString(" · ")}"
     }
 }

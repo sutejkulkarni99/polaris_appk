@@ -40,6 +40,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.quietpanel.app.data.CrashReporter
 import com.quietpanel.app.data.DataSource
+import com.quietpanel.app.data.PanelJsonParser
 import com.quietpanel.app.data.PanelPrefs
 import com.quietpanel.app.data.PanelRepository
 import com.quietpanel.app.data.PanelSummary
@@ -53,6 +54,8 @@ import com.quietpanel.app.ui.ClockWeatherController
 import com.quietpanel.app.ui.ControlsDialog
 import com.quietpanel.app.ui.DisplayProfileManager
 import com.quietpanel.app.ui.HealthDialog
+import com.quietpanel.app.ui.MyShopsDialog
+import com.quietpanel.app.ui.PairDialog
 import com.quietpanel.app.ui.PinPadDialog
 import com.quietpanel.app.ui.SettingsDialog
 import com.quietpanel.app.ui.SetupDialog
@@ -216,8 +219,10 @@ class MainActivity : AppCompatActivity() {
                 else currentSummary?.actions?.firstOrNull { it.id == id }?.name
             },
             isSharingAudio = {
-                ::voice.isInitialized && voice.isSharingWakeAudio
-            }
+                !prefs.experimentOff && ::voice.isInitialized && voice.isSharingWakeAudio
+            },
+            onOpenShoppingSheet = { openShopping() },
+            shopTripState = { repository.lastShopState }
         )
 
         brightnessController = AmbientBrightnessController(this, window, { prefs.isInSleepWindow() }) { light ->
@@ -394,6 +399,13 @@ class MainActivity : AppCompatActivity() {
             uiController.bindSummary(it)
         }
         syncUpdateCard()
+        if (prefs.panelToken.isNotBlank()) {
+            repository.fetchMeAsync { _, _, _, _ ->
+                mainHandler.post {
+                    uiController.syncQuickDeck(voice.keeper, currentSummary?.smartDevices.orEmpty())
+                }
+            }
+        }
     }
 
     override fun onResume() {
@@ -615,6 +627,14 @@ class MainActivity : AppCompatActivity() {
                     if (sum.source == DataSource.POLARIS) {
                         handleV2(sum)
                         syncRemotePrefsIfDue()
+                        if (prefs.panelToken.isNotBlank()) {
+                            repository.uploadProfileAsync(force = false)
+                            repository.fetchShopAsync { _, _, _ ->
+                                mainHandler.post {
+                                    uiController.syncQuickDeck(voice.keeper, currentSummary?.smartDevices.orEmpty())
+                                }
+                            }
+                        }
                     }
                 }
                 updateTopBadges(outcome.errorMessage)
@@ -725,6 +745,14 @@ class MainActivity : AppCompatActivity() {
             latestCode = currentSummary?.latestCode ?: 0,
             updateChannel = currentSummary?.updateChannel.orEmpty(),
             onInstallUpdate = { downloadAndInstallUpdate() },
+            onLinkDevice = {
+                onDialogClosed()
+                openPairDialog()
+            },
+            onOpenMyShops = {
+                onDialogClosed()
+                openMyShops()
+            },
             actions = currentSummary?.actions.orEmpty(),
             onDismissed = { onDialogClosed() }
         ) {
@@ -741,6 +769,84 @@ class MainActivity : AppCompatActivity() {
             location.refresh()
             refreshSummary()
         }.show()
+    }
+
+    private fun openPairDialog() {
+        onDialogOpened()
+        PairDialog(
+            context = this,
+            prefs = prefs,
+            repository = repository,
+            onPaired = {
+                onDialogClosed()
+                applyDisplayProfile()
+                uiController.forceRelayout()
+                uiController.tickClock(Date())
+                uiController.updateCycleThread()
+                voice.onSettingsChanged()
+                refreshSummary()
+                if (prefs.panelToken.isNotBlank()) {
+                    repository.fetchMeAsync { _, _, _, _ ->
+                        mainHandler.post {
+                            uiController.syncQuickDeck(voice.keeper, currentSummary?.smartDevices.orEmpty())
+                        }
+                    }
+                    repository.fetchShopAsync(ignoreThrottle = true) { _, _, _ ->
+                        mainHandler.post {
+                            uiController.syncQuickDeck(voice.keeper, currentSummary?.smartDevices.orEmpty())
+                        }
+                    }
+                }
+            },
+            onDismissed = { onDialogClosed() }
+        ).show()
+    }
+
+    private fun openMyShops() {
+        if (prefs.panelToken.isBlank()) {
+            Toast.makeText(this, getString(R.string.account_not_linked), Toast.LENGTH_SHORT).show()
+            return
+        }
+        val showSheet: (List<String>) -> Unit = { initial ->
+            onDialogOpened()
+            MyShopsDialog(
+                context = this,
+                repository = repository,
+                initialShops = initial,
+                onSaved = {
+                    onDialogClosed()
+                    repository.fetchShopAsync(ignoreThrottle = true) { _, _, _ ->
+                        mainHandler.post {
+                            uiController.syncQuickDeck(voice.keeper, currentSummary?.smartDevices.orEmpty())
+                        }
+                    }
+                },
+                onDismissed = { onDialogClosed() }
+            ).show()
+        }
+        val cached = repository.lastShopState?.markets
+        if (cached != null) {
+            showSheet(cached)
+        } else {
+            repository.fetchShopAsync(ignoreThrottle = true) { state, _, err ->
+                mainHandler.post {
+                    if (state != null) {
+                        showSheet(state.markets)
+                    } else {
+                        val fallback = try {
+                            val acct = if (prefs.accountUserJson.isNotBlank()) JSONObject(prefs.accountUserJson) else null
+                            PanelJsonParser.parseAccount(acct)?.shops.orEmpty()
+                        } catch (_: Exception) {
+                            emptyList()
+                        }
+                        if (!err.isNullOrBlank()) {
+                            Toast.makeText(this, err, Toast.LENGTH_SHORT).show()
+                        }
+                        showSheet(fallback)
+                    }
+                }
+            }
+        }
     }
 
     private fun toggleOrientation() {
@@ -789,6 +895,9 @@ class MainActivity : AppCompatActivity() {
             context = this,
             repository = repository,
             onVoiceAdd = { voice.startListening("tap") },
+            onTripStateChanged = {
+                uiController.syncQuickDeck(voice.keeper, currentSummary?.smartDevices.orEmpty())
+            },
             onDismissed = { onDialogClosed() }
         ).show()
     }

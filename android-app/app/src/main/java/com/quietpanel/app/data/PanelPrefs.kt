@@ -301,7 +301,7 @@ class PanelPrefs(context: Context) {
         get() = if (prefs.getString("mode", "casual") == "dev") "dev" else "casual"
         set(v) = prefs.edit().putString("mode", if (v == "dev") "dev" else "casual").apply()
 
-    val isDev: Boolean get() = mode == "dev"
+    val isDev: Boolean get() = effectiveMode == "dev"
 
     var shareWakeAudio: Boolean
         get() = prefs.getBoolean("share_wake_audio", isDev)
@@ -470,10 +470,151 @@ class PanelPrefs(context: Context) {
         get() = prefs.getLong("pending_update_dismissed_at_ms", 0L)
         set(v) = prefs.edit().putLong("pending_update_dismissed_at_ms", v).apply()
 
+    // ---- v4.1.0: pairing token, account, experiment flag, profile backup ----
+    var panelToken: String
+        get() = prefs.getString("panel_token", "")?.trim() ?: ""
+        set(v) = prefs.edit().putString("panel_token", v.trim()).apply()
+
+    var accountUserJson: String
+        get() = prefs.getString("account_user_json", "") ?: ""
+        set(v) = prefs.edit().putString("account_user_json", v).apply()
+
+    var experimentOff: Boolean
+        get() = prefs.getBoolean("experiment_off", false)
+        set(v) = prefs.edit().putBoolean("experiment_off", v).apply()
+
+    var needsRelink: Boolean
+        get() = prefs.getBoolean("needs_relink", false)
+        set(v) = prefs.edit().putBoolean("needs_relink", v).apply()
+
+    var lastProfileUploadMs: Long
+        get() = prefs.getLong("last_profile_upload_ms", 0L)
+        set(v) = prefs.edit().putLong("last_profile_upload_ms", v).apply()
+
+    val accountMode: String?
+        get() {
+            if (panelToken.isBlank()) return null
+            val raw = accountUserJson
+            if (raw.isBlank()) return null
+            return try {
+                val m = JSONObject(raw).optString("mode", "").trim().lowercase()
+                when (m) {
+                    "dev", "casual" -> m
+                    else -> null
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+    val effectiveMode: String
+        get() = accountMode ?: mode
+
+    fun exportProfile(): JSONObject {
+        val out = JSONObject()
+        val all = prefs.all
+        for (key in PROFILE_KEYS) {
+            if (!all.containsKey(key)) continue
+            val value = all[key] ?: continue
+            when (value) {
+                is Boolean, is Int, is Long, is Float, is Double, is String -> out.put(key, value)
+            }
+        }
+        return out
+    }
+
+    fun applyProfile(settings: JSONObject): Set<String> {
+        val applied = mutableSetOf<String>()
+        val editor = prefs.edit()
+        for (key in PROFILE_KEYS) {
+            if (!settings.has(key) || settings.isNull(key)) continue
+            val expectedType = PROFILE_KEY_TYPES[key] ?: continue
+            val raw = settings.opt(key) ?: continue
+            when (expectedType) {
+                ProfileType.BOOL -> if (raw is Boolean) {
+                    editor.putBoolean(key, raw)
+                    applied.add(key)
+                }
+                ProfileType.INT -> if (raw is Int || raw is Long || raw is Double) {
+                    val num = (raw as Number)
+                    val intVal = num.toInt()
+                    if (raw is Int || raw is Long || num.toDouble() == intVal.toDouble()) {
+                        editor.putInt(key, intVal)
+                        applied.add(key)
+                    }
+                }
+                ProfileType.FLOAT -> if (raw is Number) {
+                    editor.putFloat(key, raw.toFloat())
+                    applied.add(key)
+                }
+                ProfileType.STRING -> if (raw is String) {
+                    editor.putString(key, raw)
+                    applied.add(key)
+                }
+            }
+        }
+        if (applied.isNotEmpty()) {
+            editor.apply()
+        }
+        return applied
+    }
+
+    private enum class ProfileType { BOOL, INT, FLOAT, STRING }
+
     companion object {
         val BUILTIN_URLS = listOf(
             "http://ip-100-64-90-163.taild87668.ts.net:3030",
             "http://100.116.47.43:3030"
         )
+
+        private val PROFILE_KEY_TYPES: Map<String, ProfileType> = mapOf(
+            "clock_dur_sec" to ProfileType.INT,
+            "wx_dur_sec" to ProfileType.INT,
+            "auto_cycle" to ProfileType.BOOL,
+            "show_seconds" to ProfileType.BOOL,
+            "night_lock_clock" to ProfileType.BOOL,
+            "sensor_dim" to ProfileType.BOOL,
+            "orientation_mode" to ProfileType.INT,
+            "fallback_open_meteo" to ProfileType.BOOL,
+            "standalone_city" to ProfileType.STRING,
+            "standalone_lat" to ProfileType.STRING,
+            "standalone_lon" to ProfileType.STRING,
+            "telemetry_enabled" to ProfileType.BOOL,
+            "overheat_temp_c" to ProfileType.INT,
+            "auto_start_boot" to ProfileType.BOOL,
+            "use_location" to ProfileType.BOOL,
+            "voice_enabled" to ProfileType.BOOL,
+            "wake_polaris" to ProfileType.BOOL,
+            "wake_conf2" to ProfileType.FLOAT,
+            "speak_replies" to ProfileType.BOOL,
+            "follow_up" to ProfileType.BOOL,
+            "transit_start_h" to ProfileType.INT,
+            "transit_end_h" to ProfileType.INT,
+            "morning_briefing" to ProfileType.BOOL,
+            "profile" to ProfileType.STRING,
+            "room" to ProfileType.STRING,
+            "fixed_position" to ProfileType.BOOL,
+            "pos_label" to ProfileType.STRING,
+            "walk_pace" to ProfileType.STRING,
+            "night_blackout" to ProfileType.BOOL,
+            "transit_hidden_lines" to ProfileType.STRING,
+            "voice_lang" to ProfileType.STRING,
+            "pure_clock_mode" to ProfileType.BOOL,
+            "wake_sensitivity" to ProfileType.STRING,
+            "sleep_start_min" to ProfileType.INT,
+            "sleep_end_min" to ProfileType.INT,
+            "voice_mute_sleep" to ProfileType.BOOL,
+            "mode" to ProfileType.STRING,
+            "share_wake_audio" to ProfileType.BOOL,
+            "leave_checklist" to ProfileType.STRING,
+            "leave_delay_min" to ProfileType.INT,
+            "display_mode" to ProfileType.STRING,
+            "clock_style" to ProfileType.STRING,
+            "accent_theme" to ProfileType.STRING,
+            "lcd_anti_retention" to ProfileType.BOOL,
+            "pinned_action_id" to ProfileType.STRING
+        )
+
+        val PROFILE_KEYS: List<String> = PROFILE_KEY_TYPES.keys.toList()
     }
 }

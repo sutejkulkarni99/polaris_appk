@@ -5,6 +5,8 @@ import android.content.pm.PackageManager
 import android.content.pm.SigningInfo
 import android.util.Base64
 import android.util.Log
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -29,13 +31,44 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
     )
 
     private val appContext = context.applicationContext
-    private val client = PolarisTls.createHttpClient(appContext)
+    private val tokenInterceptor = Interceptor { chain ->
+        val req = chain.request()
+        val token = prefs.panelToken
+        val reqHost = req.url.host.lowercase()
+        val allowedHosts = prefs.candidateUrls()
+            .mapNotNull { normalizeUrl(it).toHttpUrlOrNull()?.host?.lowercase() }
+            .toSet()
+        val isPolarisHost = reqHost in allowedHosts
+        val finalReq = if (token.isNotBlank() && isPolarisHost) {
+            req.newBuilder().header("X-Panel-Token", token).build()
+        } else {
+            req
+        }
+        val resp = chain.proceed(finalReq)
+        val isPairCall = req.url.encodedPath.endsWith("/api/panel/pair")
+        if (token.isNotBlank() && isPolarisHost && !isPairCall) {
+            if (resp.code == 401 || resp.code == 403) {
+                prefs.needsRelink = true
+            } else if (resp.isSuccessful && prefs.needsRelink) {
+                prefs.needsRelink = false
+            }
+        }
+        resp
+    }
+    private val client = PolarisTls.createHttpClient(appContext).newBuilder()
+        .addInterceptor(tokenInterceptor)
+        .build()
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val voiceExecutor = Executors.newSingleThreadExecutor()
     private val transitExecutor = Executors.newSingleThreadExecutor()
     private val slowClient = client.newBuilder().readTimeout(90, TimeUnit.SECONDS).writeTimeout(30, TimeUnit.SECONDS).build()
     private val failoverClient = client.newBuilder().connectTimeout(5, TimeUnit.SECONDS).build()
     private val geoClient = client.newBuilder().callTimeout(4, TimeUnit.SECONDS).readTimeout(4, TimeUnit.SECONDS).build()
+    @Volatile
+    var lastShopState: ShopState? = null
+        private set
+    @Volatile
+    private var lastShopFetchMs: Long = 0L
     private val cacheDir: File = context.cacheDir
     val appVersion: String = try {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: ""
@@ -110,6 +143,13 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
                             }
                             prefs.cachedPolarisJson = body
                             prefs.cachedPolarisTs = System.currentTimeMillis()
+                            prefs.experimentOff = parsed.experimentOff
+                            val acctJson = try { JSONObject(body).optJSONObject("account") } catch (_: Exception) { null }
+                            if (acctJson != null) {
+                                prefs.accountUserJson = acctJson.toString()
+                            } else if (prefs.panelToken.isBlank()) {
+                                prefs.accountUserJson = ""
+                            }
                             callback(FetchOutcome(parsed, null, System.currentTimeMillis() - start))
                             return@execute
                         }
@@ -594,7 +634,11 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
         }
         ioExecutor.execute {
             try {
-                val reqBody = body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+                val safeBody = JSONObject(body.toString())
+                if (prefs.experimentOff && safeBody.has("save_audio")) {
+                    safeBody.put("save_audio", false)
+                }
+                val reqBody = safeBody.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
                 val req = Request.Builder()
                     .url("$baseUrl/api/panel/voice/config?device_id=" + enc(prefs.deviceId))
                     .post(reqBody)
@@ -646,7 +690,7 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
         ioExecutor.execute {
             try {
                 val payload = JSONObject(meta.toString())
-                if (wav != null) {
+                if (wav != null && !prefs.experimentOff) {
                     payload.put("audio_b64", Base64.encodeToString(wav, Base64.NO_WRAP))
                 }
                 val reqBody = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
@@ -768,6 +812,353 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
                     callback(if (resp.isSuccessful) o else null)
                 }
             } catch (_: Exception) { callback(null) }
+        }
+    }
+
+    // ---- v4.1.0: pairing, account check, profile backup/restore, shopping trips ----
+    data class PairOutcome(
+        val ok: Boolean,
+        val deviceId: String = "",
+        val userJson: JSONObject? = null,
+        val experimentOff: Boolean = false,
+        val token: String = "",
+        val error: String = ""
+    )
+
+    fun pairDeviceAsync(rawUrl: String, code: String, name: String, callback: (PairOutcome) -> Unit) {
+        val baseUrl = normalizeUrl(rawUrl)
+        if (baseUrl.isEmpty()) {
+            callback(PairOutcome(ok = false, error = "Enter a Polaris URL first"))
+            return
+        }
+        ioExecutor.execute {
+            try {
+                val payload = JSONObject()
+                    .put("code", code.trim())
+                    .put("name", name.trim())
+                    .toString()
+                    .toRequestBody("application/json; charset=utf-8".toMediaType())
+                val req = Request.Builder()
+                    .url("$baseUrl/api/panel/pair")
+                    .post(payload)
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val txt = resp.body?.string().orEmpty()
+                    val o = try { JSONObject(txt) } catch (_: Exception) { JSONObject() }
+                    if (!resp.isSuccessful) {
+                        val err = o.optString("error").ifBlank { "HTTP ${resp.code}" }
+                        callback(PairOutcome(ok = false, error = err))
+                        return@execute
+                    }
+                    callback(
+                        PairOutcome(
+                            ok = true,
+                            deviceId = o.optString("device_id", name.trim()),
+                            userJson = o.optJSONObject("user"),
+                            experimentOff = o.optBoolean("experiment_off", false),
+                            token = o.optString("token", "")
+                        )
+                    )
+                }
+            } catch (e: UnknownServiceException) {
+                val msg = e.message.orEmpty()
+                val friendly = if (msg.contains("CLEARTEXT", ignoreCase = true)) {
+                    "This address needs HTTPS or a Tailscale address"
+                } else {
+                    msg.ifBlank { "Connection failed" }
+                }
+                callback(PairOutcome(ok = false, error = friendly))
+            } catch (e: Exception) {
+                callback(PairOutcome(ok = false, error = e.message ?: "Pairing failed"))
+            }
+        }
+    }
+
+    fun fetchMeAsync(callback: (Boolean, JSONObject?, Boolean, Int) -> Unit = { _, _, _, _ -> }) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        if (baseUrl.isEmpty() || prefs.panelToken.isBlank()) {
+            callback(false, null, prefs.experimentOff, 0)
+            return
+        }
+        ioExecutor.execute {
+            try {
+                val req = Request.Builder()
+                    .url("$baseUrl/api/panel/me")
+                    .header("Cache-Control", "no-store")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        callback(false, null, prefs.experimentOff, resp.code)
+                        return@execute
+                    }
+                    val o = try { JSONObject(resp.body?.string().orEmpty()) } catch (_: Exception) { JSONObject() }
+                    val user = o.optJSONObject("user")
+                    val expOff = o.optBoolean("experiment_off", false)
+                    prefs.experimentOff = expOff
+                    if (user != null) {
+                        prefs.accountUserJson = user.toString()
+                    }
+                    callback(true, user, expOff, resp.code)
+                }
+            } catch (_: Exception) {
+                callback(false, null, prefs.experimentOff, 0)
+            }
+        }
+    }
+
+    fun fetchProfileAsync(callback: (JSONObject?, Long, String?) -> Unit) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        if (baseUrl.isEmpty() || prefs.panelToken.isBlank()) {
+            callback(null, 0L, "Not linked")
+            return
+        }
+        ioExecutor.execute {
+            try {
+                val req = Request.Builder()
+                    .url("$baseUrl/api/panel/profile")
+                    .header("Cache-Control", "no-store")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val o = try { JSONObject(resp.body?.string().orEmpty()) } catch (_: Exception) { JSONObject() }
+                    if (!resp.isSuccessful) {
+                        callback(null, 0L, o.optString("error").ifBlank { "HTTP ${resp.code}" })
+                        return@execute
+                    }
+                    val settings = if (o.isNull("settings")) null else o.optJSONObject("settings")
+                    callback(settings, o.optLong("ts", 0L), null)
+                }
+            } catch (e: Exception) {
+                callback(null, 0L, e.message ?: "Profile fetch failed")
+            }
+        }
+    }
+
+    fun uploadProfileAsync(force: Boolean = false, callback: (Boolean) -> Unit = {}) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        if (baseUrl.isEmpty() || prefs.panelToken.isBlank()) {
+            callback(false)
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (!force && now - prefs.lastProfileUploadMs < 6 * 3600_000L) {
+            callback(false)
+            return
+        }
+        ioExecutor.execute {
+            try {
+                val payload = JSONObject()
+                    .put("settings", prefs.exportProfile())
+                    .toString()
+                    .toRequestBody("application/json; charset=utf-8".toMediaType())
+                val req = Request.Builder()
+                    .url("$baseUrl/api/panel/profile")
+                    .put(payload)
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        prefs.lastProfileUploadMs = System.currentTimeMillis()
+                        callback(true)
+                    } else {
+                        callback(false)
+                    }
+                }
+            } catch (_: Exception) {
+                callback(false)
+            }
+        }
+    }
+
+    fun fetchShopAsync(ignoreThrottle: Boolean = false, callback: (ShopState?, Int, String?) -> Unit) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        if (baseUrl.isEmpty() || prefs.panelToken.isBlank()) {
+            callback(null, 0, "Not linked")
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (!ignoreThrottle && lastShopFetchMs > 0L && now - lastShopFetchMs < 60_000L) {
+            callback(lastShopState, if (lastShopState != null) 200 else 0, null)
+            return
+        }
+        lastShopFetchMs = now
+        ioExecutor.execute {
+            try {
+                val req = Request.Builder()
+                    .url("$baseUrl/api/panel/shop")
+                    .header("Cache-Control", "no-store")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val txt = resp.body?.string().orEmpty()
+                    val o = try { JSONObject(txt) } catch (_: Exception) { JSONObject() }
+                    if (!resp.isSuccessful) {
+                        val err = o.optString("error").ifBlank { "HTTP ${resp.code}" }
+                        callback(null, resp.code, err)
+                        return@execute
+                    }
+                    val state = PanelJsonParser.parseShopState(o)
+                    lastShopState = state
+                    callback(state, resp.code, null)
+                }
+            } catch (e: Exception) {
+                callback(null, 0, e.message ?: "Shopping unavailable")
+            }
+        }
+    }
+
+    fun shopAddAsync(text: String, callback: (List<String>?, String?) -> Unit) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        if (baseUrl.isEmpty() || prefs.panelToken.isBlank()) {
+            callback(null, "Not linked"); return
+        }
+        ioExecutor.execute {
+            try {
+                val body = JSONObject().put("text", text.trim())
+                    .toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+                val req = Request.Builder().url("$baseUrl/api/panel/shop/add").post(body).build()
+                client.newCall(req).execute().use { resp ->
+                    val o = try { JSONObject(resp.body?.string().orEmpty()) } catch (_: Exception) { JSONObject() }
+                    if (!resp.isSuccessful) {
+                        callback(null, o.optString("error").ifBlank { "HTTP ${resp.code}" })
+                        return@execute
+                    }
+                    val arr = o.optJSONArray("added")
+                    val added = mutableListOf<String>()
+                    if (arr != null) for (i in 0 until arr.length()) {
+                        val s = arr.optString(i, "").trim()
+                        if (s.isNotBlank()) added.add(s)
+                    }
+                    callback(added, null)
+                }
+            } catch (e: Exception) {
+                callback(null, e.message ?: "Add failed")
+            }
+        }
+    }
+
+    fun shopDoneAsync(uid: String, market: String, callback: (Boolean, String?) -> Unit) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        if (baseUrl.isEmpty() || prefs.panelToken.isBlank()) {
+            callback(false, "Not linked"); return
+        }
+        ioExecutor.execute {
+            try {
+                val body = JSONObject().put("uid", uid).put("market", market)
+                    .toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+                val req = Request.Builder().url("$baseUrl/api/panel/shop/done").post(body).build()
+                client.newCall(req).execute().use { resp ->
+                    val o = try { JSONObject(resp.body?.string().orEmpty()) } catch (_: Exception) { JSONObject() }
+                    if (resp.isSuccessful) callback(true, null)
+                    else callback(false, o.optString("error").ifBlank { "HTTP ${resp.code}" })
+                }
+            } catch (e: Exception) {
+                callback(false, e.message ?: "Update failed")
+            }
+        }
+    }
+
+    fun shopRemoveAsync(uid: String, callback: (Boolean, String?) -> Unit) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        if (baseUrl.isEmpty() || prefs.panelToken.isBlank()) {
+            callback(false, "Not linked"); return
+        }
+        ioExecutor.execute {
+            try {
+                val body = JSONObject().put("uid", uid)
+                    .toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+                val req = Request.Builder().url("$baseUrl/api/panel/shop/remove").post(body).build()
+                client.newCall(req).execute().use { resp ->
+                    val o = try { JSONObject(resp.body?.string().orEmpty()) } catch (_: Exception) { JSONObject() }
+                    if (resp.isSuccessful) callback(true, null)
+                    else callback(false, o.optString("error").ifBlank { "HTTP ${resp.code}" })
+                }
+            } catch (e: Exception) {
+                callback(false, e.message ?: "Remove failed")
+            }
+        }
+    }
+
+    fun shopCreateTripAsync(whenValue: String, markets: List<String>, callback: (ShopTrip?, String?) -> Unit) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        if (baseUrl.isEmpty() || prefs.panelToken.isBlank()) {
+            callback(null, "Not linked"); return
+        }
+        ioExecutor.execute {
+            try {
+                val body = JSONObject()
+                    .put("when", whenValue)
+                    .put("markets", JSONArray(markets))
+                    .toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+                val req = Request.Builder().url("$baseUrl/api/panel/shop/trip").post(body).build()
+                client.newCall(req).execute().use { resp ->
+                    val o = try { JSONObject(resp.body?.string().orEmpty()) } catch (_: Exception) { JSONObject() }
+                    if (!resp.isSuccessful) {
+                        callback(null, o.optString("error").ifBlank { "HTTP ${resp.code}" })
+                        return@execute
+                    }
+                    val to = o.optJSONObject("trip")
+                    val trip = if (to != null) {
+                        val ms = mutableListOf<String>()
+                        val arr = to.optJSONArray("markets")
+                        if (arr != null) for (i in 0 until arr.length()) {
+                            val s = arr.optString(i, "").trim()
+                            if (s.isNotBlank()) ms.add(s)
+                        }
+                        ShopTrip(to.optString("date", ""), to.optInt("hour", 0), to.optString("when", whenValue), ms)
+                    } else null
+                    callback(trip, null)
+                }
+            } catch (e: Exception) {
+                callback(null, e.message ?: "Trip plan failed")
+            }
+        }
+    }
+
+    fun shopClearTripAsync(callback: (Boolean, String?) -> Unit) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        if (baseUrl.isEmpty() || prefs.panelToken.isBlank()) {
+            callback(false, "Not linked"); return
+        }
+        ioExecutor.execute {
+            try {
+                val req = Request.Builder().url("$baseUrl/api/panel/shop/trip").delete().build()
+                client.newCall(req).execute().use { resp ->
+                    val o = try { JSONObject(resp.body?.string().orEmpty()) } catch (_: Exception) { JSONObject() }
+                    if (resp.isSuccessful) callback(true, null)
+                    else callback(false, o.optString("error").ifBlank { "HTTP ${resp.code}" })
+                }
+            } catch (e: Exception) {
+                callback(false, e.message ?: "Clear trip failed")
+            }
+        }
+    }
+
+    fun shopSaveMarketsAsync(shops: List<String>, callback: (List<String>?, String?) -> Unit) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        if (baseUrl.isEmpty() || prefs.panelToken.isBlank()) {
+            callback(null, "Not linked"); return
+        }
+        ioExecutor.execute {
+            try {
+                val body = JSONObject()
+                    .put("shops", JSONArray(shops.take(6)))
+                    .toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+                val req = Request.Builder().url("$baseUrl/api/panel/shop/markets").post(body).build()
+                client.newCall(req).execute().use { resp ->
+                    val o = try { JSONObject(resp.body?.string().orEmpty()) } catch (_: Exception) { JSONObject() }
+                    if (!resp.isSuccessful) {
+                        callback(null, o.optString("error").ifBlank { "HTTP ${resp.code}" })
+                        return@execute
+                    }
+                    val arr = o.optJSONArray("shops")
+                    val saved = mutableListOf<String>()
+                    if (arr != null) for (i in 0 until arr.length()) {
+                        val s = arr.optString(i, "").trim()
+                        if (s.isNotBlank()) saved.add(s)
+                    }
+                    callback(saved, null)
+                }
+            } catch (e: Exception) {
+                callback(null, e.message ?: "Save shops failed")
+            }
         }
     }
 

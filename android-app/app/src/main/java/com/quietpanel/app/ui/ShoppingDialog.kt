@@ -26,32 +26,50 @@ import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.quietpanel.app.R
+import com.quietpanel.app.data.PanelPrefs
 import com.quietpanel.app.data.PanelRepository
+import com.quietpanel.app.data.ShopState
 import com.quietpanel.app.data.ShoppingItem
 
 class ShoppingDialog(
     private val context: Context,
     private val repository: PanelRepository,
     private val onVoiceAdd: () -> Unit = {},
+    private val onTripStateChanged: () -> Unit = {},
     private val onDismissed: () -> Unit = {}
 ) {
+    private val prefs = PanelPrefs(context)
     private val mainHandler = Handler(Looper.getMainLooper())
     private var activeSheet: PanelSheet.SheetHandle? = null
     private lateinit var subtitleTv: TextView
     private lateinit var emptyTv: TextView
     private lateinit var recyclerView: RecyclerView
+    private lateinit var shopContent: LinearLayout
+    private lateinit var footerRow: LinearLayout
     private lateinit var adapter: ShoppingAdapter
     private val currentItems = mutableListOf<ShoppingItem>()
+    private var legacyMode: Boolean = prefs.panelToken.isBlank()
+    private var shopState: ShopState? = null
+
+    private val autoRefreshRunnable = object : Runnable {
+        override fun run() {
+            if (activeSheet != null && !legacyMode) {
+                loadShop(ignoreThrottle = false)
+                mainHandler.postDelayed(this, 300_000L)
+            }
+        }
+    }
 
     private fun dp(v: Int): Int = PanelSheet.dp(context, v)
     private fun col(id: Int): Int = ContextCompat.getColor(context, id)
 
     fun show() {
         activeSheet?.dismiss()
+        legacyMode = prefs.panelToken.isBlank()
         lateinit var sheet: PanelSheet.SheetHandle
         sheet = PanelSheet.create(
             context = context,
-            autoCloseMs = 25_000L,
+            autoCloseMs = if (legacyMode) 25_000L else 120_000L,
             onDismissed = {
                 mainHandler.removeCallbacksAndMessages(null)
                 activeSheet = null
@@ -62,7 +80,7 @@ class ShoppingDialog(
 
         val reloadBtn = PanelSheet.iconButton(context, R.drawable.ic_reload, "Reload shopping list") {
             sheet.armAutoClose()
-            loadItems()
+            if (legacyMode) loadItems() else loadShop(ignoreThrottle = true)
         }
 
         val headerRow = PanelSheet.header(
@@ -108,14 +126,28 @@ class ShoppingDialog(
             editItem.setText("")
             sheet.armAutoClose()
 
-            // Optimistic local insert
+            if (!legacyMode) {
+                repository.shopAddAsync(raw) { _, err ->
+                    mainHandler.post {
+                        if (activeSheet == null) return@post
+                        if (err != null) {
+                            Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                        } else {
+                            loadShop(ignoreThrottle = true)
+                        }
+                    }
+                }
+                return
+            }
+
+            // Optimistic local insert (legacy mode)
             val optimistic = ShoppingItem(id = "local-${System.currentTimeMillis()}", name = raw, completed = false)
             currentItems.add(0, optimistic)
             adapter.notifyItemInserted(0)
             syncEmptyState()
             updateCountSubtitle()
 
-            repository.mutateShoppingAsync("add", raw) { ok, err ->
+            repository.mutateShoppingAsync("add", raw) { ok, _ ->
                 mainHandler.post {
                     if (activeSheet == null) return@post
                     if (ok) {
@@ -166,6 +198,16 @@ class ShoppingDialog(
         }
         sheet.container.addView(emptyTv)
 
+        shopContent = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        sheet.container.addView(shopContent)
+
         adapter = ShoppingAdapter()
         recyclerView = RecyclerView(context).apply {
             layoutManager = LinearLayoutManager(context)
@@ -188,6 +230,22 @@ class ShoppingDialog(
                 syncEmptyState()
                 updateCountSubtitle()
                 activeSheet?.armAutoClose()
+
+                if (!legacyMode) {
+                    repository.shopRemoveAsync(removed.id) { ok, err ->
+                        mainHandler.post {
+                            if (activeSheet == null) return@post
+                            if (ok) {
+                                loadShop(ignoreThrottle = true)
+                            } else {
+                                Toast.makeText(context, err ?: "Remove failed", Toast.LENGTH_SHORT).show()
+                                loadShop(ignoreThrottle = true)
+                            }
+                        }
+                    }
+                    return
+                }
+
                 repository.mutateShoppingAsync("complete", removed.name) { ok, err ->
                     mainHandler.post {
                         if (!ok) {
@@ -209,8 +267,20 @@ class ShoppingDialog(
             )
         )
 
+        footerRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+        }
+        sheet.setFooter(footerRow)
+
         sheet.dialog.show()
-        loadItems()
+        if (legacyMode) {
+            loadItems()
+        } else {
+            loadShop(ignoreThrottle = false)
+            mainHandler.postDelayed(autoRefreshRunnable, 300_000L)
+        }
     }
 
     private fun updateCountSubtitle(errHint: String = "") {
@@ -237,6 +307,8 @@ class ShoppingDialog(
 
     private fun loadItems() {
         subtitleTv.text = "Syncing…"
+        shopContent.visibility = View.GONE
+        footerRow.visibility = View.GONE
         if (currentItems.isEmpty()) {
             syncEmptyState("Loading shopping list…")
         }
@@ -253,6 +325,242 @@ class ShoppingDialog(
                     syncEmptyState()
                     updateCountSubtitle()
                 }
+            }
+        }
+    }
+
+    private fun loadShop(ignoreThrottle: Boolean) {
+        if (shopState == null) {
+            subtitleTv.text = "Syncing…"
+            syncEmptyState("Loading shopping list…")
+        }
+        repository.fetchShopAsync(ignoreThrottle = ignoreThrottle) { state, code, err ->
+            mainHandler.post {
+                if (activeSheet == null) return@post
+                if (state == null) {
+                    if (code == 400 && err != null && err.contains("no shopping list linked to this user", ignoreCase = true)) {
+                        legacyMode = true
+                        mainHandler.removeCallbacks(autoRefreshRunnable)
+                        loadItems()
+                        return@post
+                    }
+                    if (!err.isNullOrBlank()) {
+                        Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                    }
+                    if (shopState == null) {
+                        subtitleTv.text = context.getString(R.string.status_offline)
+                        syncEmptyState(err ?: "Shopping list unavailable.")
+                    }
+                    return@post
+                }
+                shopState = state
+                renderShopState(state)
+                onTripStateChanged()
+            }
+        }
+    }
+
+    private fun openMyShopsSheet(state: ShopState) {
+        MyShopsDialog(
+            context = context,
+            repository = repository,
+            initialShops = state.markets,
+            onSaved = {
+                activeSheet?.armAutoClose()
+                loadShop(ignoreThrottle = true)
+            },
+            onDismissed = {
+                activeSheet?.armAutoClose()
+            }
+        ).show()
+    }
+
+    private fun openPlanTripSheet(state: ShopState) {
+        PlanTripDialog(
+            context = context,
+            repository = repository,
+            currentMarkets = state.markets,
+            onTripCreated = {
+                activeSheet?.armAutoClose()
+                loadShop(ignoreThrottle = true)
+            },
+            onOpenMyShops = {
+                openMyShopsSheet(state)
+            },
+            onDismissed = {
+                activeSheet?.armAutoClose()
+            }
+        ).show()
+    }
+
+    private fun renderShopState(state: ShopState) {
+        footerRow.removeAllViews()
+        footerRow.visibility = View.VISIBLE
+
+        val myShopsBtn = PanelSheet.pill(context, context.getString(R.string.shop_my_shops), active = false) {
+            activeSheet?.armAutoClose()
+            openMyShopsSheet(state)
+        }.apply {
+            setPadding(dp(14), 0, dp(14), 0)
+        }
+        val spacer = View(context).apply {
+            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+        }
+        footerRow.addView(myShopsBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)))
+        footerRow.addView(spacer)
+
+        if (state.trip == null) {
+            val planBtn = PanelSheet.pill(context, context.getString(R.string.shop_plan_trip), active = true) {
+                activeSheet?.armAutoClose()
+                openPlanTripSheet(state)
+            }.apply {
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(dp(16), 0, dp(16), 0)
+            }
+            footerRow.addView(planBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)))
+
+            shopContent.visibility = View.GONE
+            currentItems.clear()
+            state.items.forEach { it ->
+                currentItems.add(ShoppingItem(id = it.uid, name = it.text, completed = false))
+            }
+            adapter.notifyDataSetChanged()
+            syncEmptyState()
+            updateCountSubtitle()
+            return
+        }
+
+        val clearBtn = PanelSheet.pill(context, context.getString(R.string.shop_clear_trip), active = false) {
+            activeSheet?.armAutoClose()
+            repository.shopClearTripAsync { ok, err ->
+                mainHandler.post {
+                    if (activeSheet == null) return@post
+                    if (!ok) {
+                        Toast.makeText(context, err ?: "Clear trip failed", Toast.LENGTH_SHORT).show()
+                    } else {
+                        loadShop(ignoreThrottle = true)
+                    }
+                }
+            }
+        }.apply {
+            setPadding(dp(14), 0, dp(14), 0)
+        }
+        footerRow.addView(clearBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)))
+
+        recyclerView.visibility = View.GONE
+        shopContent.removeAllViews()
+        val totalGrouped = state.groups.sumOf { it.items.size }
+        val trip = state.trip
+        subtitleTv.text = "${trip.date} · $totalGrouped items"
+
+        if (state.warn.isNotEmpty()) {
+            state.warn.forEach { msg ->
+                shopContent.addView(TextView(context).apply {
+                    text = msg
+                    textSize = 12f
+                    setTextColor(col(R.color.accent))
+                    setPadding(dp(4), 0, dp(4), dp(6))
+                })
+            }
+        }
+
+        if (state.groups.isEmpty() || totalGrouped == 0) {
+            if (state.warn.isEmpty()) {
+                emptyTv.text = "Shopping list is empty."
+                emptyTv.visibility = View.VISIBLE
+            } else {
+                emptyTv.visibility = View.GONE
+            }
+            shopContent.visibility = if (state.warn.isNotEmpty()) View.VISIBLE else View.GONE
+            return
+        }
+
+        emptyTv.visibility = View.GONE
+        shopContent.visibility = View.VISIBLE
+
+        state.groups.forEachIndexed { groupIdx, group ->
+            shopContent.addView(TextView(context).apply {
+                text = "${groupIdx + 1}. ${group.market}"
+                textSize = 13.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(col(R.color.fg_primary))
+                setPadding(dp(2), if (groupIdx == 0) dp(2) else dp(10), dp(2), dp(6))
+            })
+
+            group.items.forEach { item ->
+                val row = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    minimumHeight = dp(48)
+                    setBackgroundResource(R.drawable.bg_tile)
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(6) }
+                }
+                val box = FrameLayout(context).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+                        marginEnd = dp(12)
+                    }
+                }
+                val checkIcon = ImageView(context).apply {
+                    setImageResource(R.drawable.ic_check)
+                    val p = dp(3)
+                    setPadding(p, p, p, p)
+                    layoutParams = FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    )
+                }
+                box.addView(checkIcon)
+
+                val textCol = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                val label = TextView(context).apply {
+                    text = item.text
+                    textSize = 14f
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                }
+                textCol.addView(label)
+                if (item.why.isNotBlank()) {
+                    textCol.addView(TextView(context).apply {
+                        text = item.why
+                        textSize = 11.5f
+                        setTextColor(col(R.color.fg_muted))
+                        maxLines = 2
+                        ellipsize = TextUtils.TruncateAt.END
+                        setPadding(0, dp(2), 0, 0)
+                    })
+                }
+                row.addView(box)
+                row.addView(textCol)
+                applyItemStyle(box, checkIcon, label, completed = false)
+
+                var busy = false
+                row.setOnClickListener { v ->
+                    if (busy) return@setOnClickListener
+                    busy = true
+                    activeSheet?.armAutoClose()
+                    v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    applyItemStyle(box, checkIcon, label, completed = true)
+                    repository.shopDoneAsync(item.uid, group.market) { ok, err ->
+                        mainHandler.post {
+                            if (activeSheet == null) return@post
+                            if (ok) {
+                                loadShop(ignoreThrottle = true)
+                            } else {
+                                busy = false
+                                applyItemStyle(box, checkIcon, label, completed = false)
+                                Toast.makeText(context, err ?: "Update failed", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                }
+                shopContent.addView(row)
             }
         }
     }
@@ -320,6 +628,23 @@ class ShoppingDialog(
                 activeSheet?.armAutoClose()
                 val cur = currentItems[idx]
                 v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+
+                if (!legacyMode) {
+                    applyItemStyle(holder.box, holder.checkIcon, holder.label, completed = true)
+                    repository.shopDoneAsync(cur.id, "") { ok, err ->
+                        mainHandler.post {
+                            if (activeSheet == null) return@post
+                            if (ok) {
+                                loadShop(ignoreThrottle = true)
+                            } else {
+                                applyItemStyle(holder.box, holder.checkIcon, holder.label, completed = false)
+                                Toast.makeText(context, err ?: "Update failed", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                    return@setOnClickListener
+                }
+
                 val nextCompleted = !cur.completed
                 currentItems[idx] = cur.copy(completed = nextCompleted)
                 notifyItemChanged(idx)
