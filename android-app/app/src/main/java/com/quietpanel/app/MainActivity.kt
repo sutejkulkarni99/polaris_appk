@@ -103,6 +103,12 @@ class MainActivity : AppCompatActivity() {
     private var lastRemotePrefsFetchMs: Long = 0L
     private var settingsUnlockedUntilMs: Long = 0L
     private var permissionsAsked = false
+    private var pendingUpdatedVersion: String? = null
+    private var pendingUpdatedNotes: String = ""
+    private var updatedCardShown: Boolean = false
+    private val hideUpdatedCardRunnable = Runnable {
+        binding.updatedCard.visibility = View.GONE
+    }
 
     private val updateStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -171,12 +177,21 @@ class MainActivity : AppCompatActivity() {
         prefs = PanelPrefs(this)
         repository = PanelRepository(this, prefs)
         updater = PanelUpdater(this, prefs, repository) { syncUpdateCard() }
-        if (prefs.lastInstalledVersionCode != repository.appVersionCode) {
+        val installedCode = repository.appVersionCode
+        if (prefs.pendingUpdateCode > 0 && installedCode == prefs.pendingUpdateCode.toLong()) {
+            pendingUpdatedVersion = prefs.pendingUpdateVersion.ifBlank { repository.appVersion }
+            pendingUpdatedNotes = prefs.pendingUpdateNotes
+            repository.clearCachedUpdates()
+            prefs.pendingUpdateNeedsTap = false
+            prefs.lastInstalledVersionCode = installedCode
+            prefs.lastInstalledVersionName = repository.appVersion
+        } else if (prefs.lastInstalledVersionCode != installedCode) {
             repository.clearCachedUpdates()
             prefs.pendingUpdateNeedsTap = false
             prefs.pendingUpdateVersion = ""
             prefs.pendingUpdateCode = 0
-            prefs.lastInstalledVersionCode = repository.appVersionCode
+            prefs.pendingUpdateNotes = ""
+            prefs.lastInstalledVersionCode = installedCode
             prefs.lastInstalledVersionName = repository.appVersion
         } else if (!prefs.pendingUpdateNeedsTap) {
             repository.clearCachedUpdates()
@@ -370,9 +385,11 @@ class MainActivity : AppCompatActivity() {
             v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
             val ver = prefs.pendingUpdateVersion.ifBlank { currentSummary?.latestVersion.orEmpty() }
             val code = if (prefs.pendingUpdateCode > 0) prefs.pendingUpdateCode else (currentSummary?.latestCode ?: 0)
+            val notes = prefs.pendingUpdateNotes.ifBlank { currentSummary?.latestNotes.orEmpty() }
             updater.installCachedOrDownload(
                 expectedVersion = ver,
                 expectedCode = code,
+                expectedNotes = notes,
                 onProgress = { msg -> Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() },
                 onError = { err -> Toast.makeText(this, err, Toast.LENGTH_LONG).show() }
             )
@@ -381,6 +398,10 @@ class MainActivity : AppCompatActivity() {
             v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
             prefs.pendingUpdateDismissedAtMs = System.currentTimeMillis()
             syncUpdateCard()
+        }
+        binding.updatedCard.setOnClickListener {
+            mainHandler.removeCallbacks(hideUpdatedCardRunnable)
+            binding.updatedCard.visibility = View.GONE
         }
 
         ContextCompat.registerReceiver(
@@ -1286,20 +1307,48 @@ class MainActivity : AppCompatActivity() {
         val code = if (prefs.pendingUpdateCode > 0) prefs.pendingUpdateCode else (currentSummary?.latestCode ?: 0)
         val dismissedRecently = System.currentTimeMillis() - prefs.pendingUpdateDismissedAtMs < 3600_000L
         val available = ver.isNotBlank() && repository.isUpdateAvailable(ver, code)
-        if (prefs.pendingUpdateNeedsTap && available && !isSlideshowActive && !dismissedRecently) {
+        val showReady = prefs.pendingUpdateNeedsTap && available && !isSlideshowActive && !dismissedRecently
+        if (showReady) {
             binding.updateReadyText.text = "Update ready — v$ver"
             binding.updateReadyCard.visibility = View.VISIBLE
+            mainHandler.removeCallbacks(hideUpdatedCardRunnable)
+            binding.updatedCard.visibility = View.GONE
         } else {
             binding.updateReadyCard.visibility = View.GONE
+        }
+
+        if (isSlideshowActive) {
+            if (binding.updatedCard.visibility == View.VISIBLE) {
+                mainHandler.removeCallbacks(hideUpdatedCardRunnable)
+                binding.updatedCard.visibility = View.GONE
+            }
+            return
+        }
+        val updatedVer = pendingUpdatedVersion
+        if (!showReady && !updatedCardShown && updatedVer != null) {
+            val notes = pendingUpdatedNotes.trim()
+            val head = getString(R.string.updated_to_version, updatedVer)
+            binding.updatedCardText.text = if (notes.isNotBlank()) "$head · $notes" else head
+            binding.updatedCard.visibility = View.VISIBLE
+            updatedCardShown = true
+            pendingUpdatedVersion = null
+            prefs.lastUpdateNotes = notes
+            prefs.pendingUpdateNotes = ""
+            prefs.pendingUpdateVersion = ""
+            prefs.pendingUpdateCode = 0
+            mainHandler.removeCallbacks(hideUpdatedCardRunnable)
+            mainHandler.postDelayed(hideUpdatedCardRunnable, 20_000L)
         }
     }
 
     private fun downloadAndInstallUpdate() {
         val ver = currentSummary?.latestVersion.orEmpty()
         val code = currentSummary?.latestCode ?: 0
+        val notes = currentSummary?.latestNotes.orEmpty()
         updater.startManualUpdate(
             expectedVersion = ver,
             expectedCode = code,
+            expectedNotes = notes,
             onProgress = { msg -> Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() },
             onError = { err -> Toast.makeText(this, err, Toast.LENGTH_LONG).show() }
         )

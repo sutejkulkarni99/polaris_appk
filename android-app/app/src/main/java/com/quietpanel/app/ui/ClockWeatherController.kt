@@ -1079,77 +1079,73 @@ class ClockWeatherController(
             container.addView(presetRow)
         }
 
-        // Smart Home quick bulbs
-        container.addView(TextView(context).apply {
-            text = "SMART HOME"
-            textSize = 11f
-            typeface = Typeface.DEFAULT_BOLD
-            letterSpacing = 0.08f
-            setTextColor(mutedColor)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(14) }
-        })
-
-        val bulbRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
-        }
-        val showDevices = bulbPair.ifEmpty {
-            listOf(
-                SmartDevice("lamp1", "Lamp 1", "Standby", isOn = false, interactive = false),
-                SmartDevice("lamp2", "Lamp 2", "Standby", isOn = false, interactive = false)
-            )
-        }
-        showDevices.forEachIndexed { idx, device ->
-            val card = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setBackgroundResource(if (device.isOn) R.drawable.bg_pill_active else R.drawable.bg_callout)
-                setPadding(dp(10), dp(10), dp(10), dp(10))
-                alpha = if (device.interactive) 1f else 0.65f
-                setOnClickListener {
-                    performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                    onToggleQuickDevice(device)
-                }
-            }
-            card.addView(ImageView(context).apply {
-                setImageResource(R.drawable.ic_bulb)
-                layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(8) }
-            })
-            val col = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            col.addView(TextView(context).apply {
-                text = device.name
-                textSize = 13f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(primaryColor)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            })
-            col.addView(TextView(context).apply {
-                text = when {
-                    !device.interactive -> "Standby"
-                    device.isOn && device.brightness != null -> "On · ${device.brightness}%"
-                    device.isOn -> "On"
-                    else -> "Off"
-                }
+        // Smart Home quick bulbs (hidden when no lamps are configured)
+        if (bulbPair.isNotEmpty()) {
+            container.addView(TextView(context).apply {
+                text = "SMART HOME"
                 textSize = 11f
-                setTextColor(if (device.isOn) accentColor else mutedColor)
-                maxLines = 1
+                typeface = Typeface.DEFAULT_BOLD
+                letterSpacing = 0.08f
+                setTextColor(mutedColor)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(14) }
             })
-            card.addView(col)
-            bulbRow.addView(card, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                if (idx < showDevices.lastIndex) marginEnd = dp(8)
-            })
+
+            val bulbRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(8) }
+            }
+            bulbPair.forEachIndexed { idx, device ->
+                val card = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setBackgroundResource(if (device.isOn) R.drawable.bg_pill_active else R.drawable.bg_callout)
+                    setPadding(dp(10), dp(10), dp(10), dp(10))
+                    alpha = if (device.interactive) 1f else 0.65f
+                    setOnClickListener {
+                        performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        onToggleQuickDevice(device)
+                    }
+                }
+                card.addView(ImageView(context).apply {
+                    setImageResource(R.drawable.ic_bulb)
+                    layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(8) }
+                })
+                val col = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                col.addView(TextView(context).apply {
+                    text = device.name
+                    textSize = 13f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(primaryColor)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+                col.addView(TextView(context).apply {
+                    text = when {
+                        !device.interactive -> "Standby"
+                        device.isOn && device.brightness != null -> "On · ${device.brightness}%"
+                        device.isOn -> "On"
+                        else -> "Off"
+                    }
+                    textSize = 11f
+                    setTextColor(if (device.isOn) accentColor else mutedColor)
+                    maxLines = 1
+                })
+                card.addView(col)
+                bulbRow.addView(card, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx < bulbPair.lastIndex) marginEnd = dp(8)
+                })
+            }
+            container.addView(bulbRow)
         }
-        container.addView(bulbRow)
 
         if (tripCardText != null) {
             val tripRow = LinearLayout(context).apply {
@@ -1333,12 +1329,12 @@ class ClockWeatherController(
             context.getString(R.string.shop_trip_today)
         }
         val parts = if (trip.markets.isNotEmpty()) {
-            trip.markets.map { market ->
+            trip.markets.mapNotNull { market ->
                 val count = state.groups.firstOrNull { it.market.equals(market, ignoreCase = true) }?.items?.size ?: 0
-                "$market $count"
+                if (count > 0) "$market $count" else null
             }
         } else {
-            state.groups.map { "${it.market} ${it.items.size}" }
+            state.groups.filter { it.items.isNotEmpty() }.map { "${it.market} ${it.items.size}" }
         }
         if (parts.isEmpty()) return null
         return "$prefix: ${parts.joinToString(" · ")}"

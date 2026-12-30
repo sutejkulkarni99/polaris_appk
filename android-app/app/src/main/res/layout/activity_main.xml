@@ -546,6 +546,37 @@
             android:textSize="13sp" />
     </LinearLayout>
 
+    <!-- Compact "What's new" banner shown once for 20s after an update (hidden in slideshow) -->
+    <LinearLayout
+        android:id="@+id/updatedCard"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginStart="24dp"
+        android:layout_marginEnd="24dp"
+        android:layout_marginBottom="18dp"
+        android:background="@drawable/bg_sheet"
+        android:clickable="true"
+        android:elevation="6dp"
+        android:focusable="true"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="16dp"
+        android:paddingTop="10dp"
+        android:paddingEnd="16dp"
+        android:paddingBottom="10dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/updatedCardText"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="sans-serif-medium"
+            android:maxLines="2"
+            android:textColor="@color/fg_primary"
+            android:textSize="13.5sp" />
+    </LinearLayout>
+
     <!-- Perimeter Voice Halo overlay -->
     <com.quietpanel.app.ui.VoiceHaloView
         android:id="@+id/voiceHalo"

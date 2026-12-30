@@ -39,8 +39,6 @@ class UpdateResultReceiver : BroadcastReceiver() {
 
             PackageInstaller.STATUS_SUCCESS -> {
                 prefs.pendingUpdateNeedsTap = false
-                prefs.pendingUpdateVersion = ""
-                prefs.pendingUpdateCode = 0
                 context.sendBroadcast(Intent(ACTION_UPDATE_STATE_CHANGED).setPackage(context.packageName))
             }
 

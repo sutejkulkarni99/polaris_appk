@@ -14,6 +14,7 @@ import android.view.View
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.core.widget.ImageViewCompat
 import com.quietpanel.app.R
@@ -87,8 +88,10 @@ class ControlsDialog(
             }
         }
         if (isSettingsLocked) {
+            var holdTriggered = false
             holdRunnable = Runnable {
                 if (sheet.dialog.isShowing) {
+                    holdTriggered = true
                     settingsBtn.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                     sheet.dismiss()
                     onRequestSettingsUnlock()
@@ -97,12 +100,24 @@ class ControlsDialog(
             settingsBtn.setOnTouchListener { _, ev ->
                 when (ev.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
+                        holdTriggered = false
                         sheet.armAutoClose()
                         holdHandler.removeCallbacks(holdRunnable)
                         holdHandler.postDelayed(holdRunnable, 3000L)
                         true
                     }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    MotionEvent.ACTION_UP -> {
+                        holdHandler.removeCallbacks(holdRunnable)
+                        if (!holdTriggered) {
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.settings_hold_to_unlock),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_CANCEL -> {
                         holdHandler.removeCallbacks(holdRunnable)
                         true
                     }

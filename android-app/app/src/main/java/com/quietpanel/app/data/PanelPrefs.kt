@@ -470,6 +470,14 @@ class PanelPrefs(context: Context) {
         get() = prefs.getLong("pending_update_dismissed_at_ms", 0L)
         set(v) = prefs.edit().putLong("pending_update_dismissed_at_ms", v).apply()
 
+    var pendingUpdateNotes: String
+        get() = prefs.getString("pending_update_notes", "") ?: ""
+        set(v) = prefs.edit().putString("pending_update_notes", v.trim().take(140)).apply()
+
+    var lastUpdateNotes: String
+        get() = prefs.getString("last_update_notes", "") ?: ""
+        set(v) = prefs.edit().putString("last_update_notes", v.trim().take(140)).apply()
+
     // ---- v4.1.0: pairing token, account, experiment flag, profile backup ----
     var panelToken: String
         get() = prefs.getString("panel_token", "")?.trim() ?: ""

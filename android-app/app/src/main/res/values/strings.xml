@@ -52,4 +52,22 @@
     <string name="shop_max_six">Choose up to 6 shops in route order</string>
     <string name="shop_trip_today">Trip today</string>
     <string name="shop_trip_tonight">Trip tonight</string>
+    <string name="shop_phone_note">Phone shopping list: open /shop on your phone (Polaris links it for you).</string>
+    <string name="lamp_all_off">All off</string>
+    <string name="lamp_both">Both lamps</string>
+    <string name="lamp_white">White</string>
+    <string name="lamp_colour">Colour</string>
+    <string name="lamp_brightness">Brightness</string>
+    <string name="lamp_favourites">Favourites</string>
+    <string name="lamp_save_current_here">Save current light here</string>
+    <string name="lamp_name_optional">Name (optional)</string>
+    <string name="lamp_delete">Delete</string>
+    <string name="lamp_sleep_timer">Sleep timer</string>
+    <string name="lamp_fading_out">Fading out · %1$d min left</string>
+    <string name="lamp_none">No lamps set up yet</string>
+    <string name="lamp_not_allowed">These lamps can only be switched from their own panel.</string>
+    <string name="lamp_on">On</string>
+    <string name="lamp_off">Off</string>
+    <string name="settings_hold_to_unlock">Hold 3 seconds to unlock</string>
+    <string name="updated_to_version">Updated to v%1$s</string>
 </resources>

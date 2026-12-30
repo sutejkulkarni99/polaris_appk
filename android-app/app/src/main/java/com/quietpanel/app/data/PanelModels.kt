@@ -21,6 +21,7 @@ data class PanelSummary(
     val reloadToken: String = "",
     val latestVersion: String = "",
     val latestCode: Int = 0,
+    val latestNotes: String = "",
     val updateChannel: String = "stable",
     val fetchedAtMs: Long = System.currentTimeMillis(),
     val source: DataSource = DataSource.NONE,
@@ -154,6 +155,64 @@ data class SmartDevice(
     val supportsColorTemp: Boolean = false
 )
 
+data class LampState(
+    val id: String,
+    val name: String,
+    val online: Boolean,
+    val isOn: Boolean,
+    val brightness: Int?,
+    val mode: String,
+    val colorTempK: Int?,
+    val hue: Int?,
+    val sat: Int?,
+    val minK: Int = 2500,
+    val maxK: Int = 6500,
+    val message: String = ""
+)
+
+data class LightWhitePreset(
+    val key: String,
+    val name: String,
+    val k: Int
+)
+
+data class LightColorPreset(
+    val key: String,
+    val name: String,
+    val hue: Int,
+    val sat: Int
+)
+
+data class LightScene(
+    val key: String,
+    val name: String
+)
+
+data class LightFavourite(
+    val slot: Int,
+    val name: String,
+    val brightness: Int?,
+    val mode: String,
+    val colorTempK: Int?,
+    val hue: Int?,
+    val sat: Int?
+)
+
+data class LightSleepTimer(
+    val id: String,
+    val endsAtSec: Long
+)
+
+data class LightsState(
+    val allowed: Boolean = true,
+    val lamps: List<LampState> = emptyList(),
+    val whites: List<LightWhitePreset> = emptyList(),
+    val colors: List<LightColorPreset> = emptyList(),
+    val scenes: List<LightScene> = emptyList(),
+    val favourites: List<LightFavourite> = emptyList(),
+    val sleep: List<LightSleepTimer> = emptyList()
+)
+
 data class ShoppingItem(
     val id: String,
     val name: String,
@@ -273,6 +332,7 @@ object PanelJsonParser {
             reloadToken = root.optString("reload_token", ""),
             latestVersion = root.optString("latest_version", ""),
             latestCode = root.optInt("latest_code", 0),
+            latestNotes = root.optString("latest_notes", "").trim().take(140),
             updateChannel = root.optString("update_channel", "stable").ifBlank { "stable" },
             city = city,
             idleSeconds = idleSeconds,
@@ -471,12 +531,144 @@ object PanelJsonParser {
         )
     }
 
+    fun parseLightsState(root: JSONObject): LightsState {
+        fun optNullableInt(o: JSONObject, key: String): Int? =
+            if (o.has(key) && !o.isNull(key)) o.optInt(key) else null
+
+        val allowed = root.optBoolean("allowed", true)
+
+        val lamps = mutableListOf<LampState>()
+        val lampsArr = root.optJSONArray("lamps")
+        if (lampsArr != null) {
+            for (i in 0 until lampsArr.length()) {
+                val o = lampsArr.optJSONObject(i) ?: continue
+                val id = o.optString("id", "").trim()
+                if (id.isEmpty()) continue
+                val minK = optNullableInt(o, "min_k") ?: 2500
+                val maxK = (optNullableInt(o, "max_k") ?: 6500).coerceAtLeast(minK)
+                val rawMode = o.optString("mode", "white").trim().lowercase()
+                lamps.add(
+                    LampState(
+                        id = id,
+                        name = o.optString("name", id).trim().ifBlank { id },
+                        online = o.optBoolean("online", true),
+                        isOn = o.optBoolean("on", false),
+                        brightness = optNullableInt(o, "brightness")?.coerceIn(1, 100),
+                        mode = if (rawMode == "color") "color" else "white",
+                        colorTempK = optNullableInt(o, "color_temp_k"),
+                        hue = optNullableInt(o, "hue")?.coerceIn(0, 360),
+                        sat = optNullableInt(o, "sat")?.coerceIn(0, 100),
+                        minK = minK,
+                        maxK = maxK,
+                        message = if (o.isNull("message")) "" else o.optString("message", "").trim()
+                    )
+                )
+            }
+        }
+
+        val whites = mutableListOf<LightWhitePreset>()
+        val wArr = root.optJSONArray("whites")
+        if (wArr != null) {
+            for (i in 0 until wArr.length()) {
+                val o = wArr.optJSONObject(i) ?: continue
+                val key = o.optString("key", "").trim()
+                if (key.isEmpty()) continue
+                whites.add(
+                    LightWhitePreset(
+                        key = key,
+                        name = o.optString("name", key).trim().ifBlank { key },
+                        k = o.optInt("k", 2700)
+                    )
+                )
+            }
+        }
+
+        val colors = mutableListOf<LightColorPreset>()
+        val cArr = root.optJSONArray("colors")
+        if (cArr != null) {
+            for (i in 0 until cArr.length()) {
+                val o = cArr.optJSONObject(i) ?: continue
+                val key = o.optString("key", "").trim()
+                if (key.isEmpty()) continue
+                colors.add(
+                    LightColorPreset(
+                        key = key,
+                        name = o.optString("name", key).trim().ifBlank { key },
+                        hue = o.optInt("hue", 0).coerceIn(0, 360),
+                        sat = o.optInt("sat", 100).coerceIn(0, 100)
+                    )
+                )
+            }
+        }
+
+        val scenes = mutableListOf<LightScene>()
+        val sArr = root.optJSONArray("scenes")
+        if (sArr != null) {
+            for (i in 0 until sArr.length()) {
+                val o = sArr.optJSONObject(i) ?: continue
+                val key = o.optString("key", "").trim()
+                if (key.isEmpty()) continue
+                scenes.add(
+                    LightScene(
+                        key = key,
+                        name = o.optString("name", key).trim().ifBlank { key }
+                    )
+                )
+            }
+        }
+
+        val favourites = mutableListOf<LightFavourite>()
+        val fArr = root.optJSONArray("favourites")
+        if (fArr != null) {
+            for (i in 0 until fArr.length()) {
+                val o = fArr.optJSONObject(i) ?: continue
+                val slot = o.optInt("slot", 0)
+                if (slot !in 1..6) continue
+                val rawMode = o.optString("mode", "white").trim().lowercase()
+                favourites.add(
+                    LightFavourite(
+                        slot = slot,
+                        name = if (o.isNull("name")) "" else o.optString("name", "").trim(),
+                        brightness = optNullableInt(o, "brightness")?.coerceIn(1, 100),
+                        mode = if (rawMode == "color") "color" else "white",
+                        colorTempK = optNullableInt(o, "color_temp_k"),
+                        hue = optNullableInt(o, "hue")?.coerceIn(0, 360),
+                        sat = optNullableInt(o, "sat")?.coerceIn(0, 100)
+                    )
+                )
+            }
+        }
+
+        val sleep = mutableListOf<LightSleepTimer>()
+        val slArr = root.optJSONArray("sleep")
+        if (slArr != null) {
+            for (i in 0 until slArr.length()) {
+                val o = slArr.optJSONObject(i) ?: continue
+                val endsAt = if (o.has("ends_at") && !o.isNull("ends_at")) o.optLong("ends_at", 0L) else 0L
+                if (endsAt <= 0L) continue
+                sleep.add(
+                    LightSleepTimer(
+                        id = o.optString("id", "all").trim().ifBlank { "all" },
+                        endsAtSec = endsAt
+                    )
+                )
+            }
+        }
+
+        return LightsState(
+            allowed = allowed,
+            lamps = lamps,
+            whites = whites,
+            colors = colors,
+            scenes = scenes,
+            favourites = favourites,
+            sleep = sleep
+        )
+    }
+
     private fun parseSmartDevices(arr: JSONArray?): List<SmartDevice> {
         if (arr == null || arr.length() == 0) {
-            return listOf(
-                SmartDevice("lamp1", "Lamp 1", "Tapo L530 · Standby", isOn = false, interactive = false),
-                SmartDevice("lamp2", "Lamp 2", "Tapo L530 · Standby", isOn = false, interactive = false)
-            )
+            return emptyList()
         }
         val out = mutableListOf<SmartDevice>()
         for (i in 0 until arr.length()) {

@@ -75,6 +75,7 @@ class PanelUpdater(
             silentAllowed = (policy == "auto"),
             expectedVersion = summary.latestVersion,
             expectedCode = summary.latestCode,
+            expectedNotes = summary.latestNotes,
             onProgress = onProgress
         )
     }
@@ -82,6 +83,7 @@ class PanelUpdater(
     fun startManualUpdate(
         expectedVersion: String,
         expectedCode: Int,
+        expectedNotes: String = "",
         onProgress: ((String) -> Unit)? = null,
         onError: ((String) -> Unit)? = null
     ) {
@@ -98,6 +100,7 @@ class PanelUpdater(
             silentAllowed = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S),
             expectedVersion = expectedVersion,
             expectedCode = expectedCode,
+            expectedNotes = expectedNotes,
             onProgress = onProgress,
             onError = onError
         )
@@ -107,6 +110,7 @@ class PanelUpdater(
         silentAllowed: Boolean,
         expectedVersion: String,
         expectedCode: Int,
+        expectedNotes: String = "",
         onProgress: ((String) -> Unit)? = null,
         onError: ((String) -> Unit)? = null
     ) {
@@ -126,6 +130,7 @@ class PanelUpdater(
             val code = if (res.code > 0) res.code else expectedCode
             prefs.pendingUpdateVersion = ver
             prefs.pendingUpdateCode = code
+            prefs.pendingUpdateNotes = expectedNotes
 
             if (!silentAllowed || Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !canRequestPackageInstalls()) {
                 busy = false
@@ -151,6 +156,7 @@ class PanelUpdater(
     fun installCachedOrDownload(
         expectedVersion: String,
         expectedCode: Int,
+        expectedNotes: String = "",
         onProgress: ((String) -> Unit)? = null,
         onError: ((String) -> Unit)? = null
     ) {
@@ -163,7 +169,7 @@ class PanelUpdater(
         if (cached != null) {
             launchFileProviderInstall(cached, onError)
         } else {
-            startManualUpdate(expectedVersion, expectedCode, onProgress, onError)
+            startManualUpdate(expectedVersion, expectedCode, expectedNotes, onProgress, onError)
         }
     }
 

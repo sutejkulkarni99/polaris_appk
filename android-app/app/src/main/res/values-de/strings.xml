@@ -52,4 +52,22 @@
     <string name="shop_max_six">Bis zu 6 Läden in Reihenfolge wählen</string>
     <string name="shop_trip_today">Einkauf heute</string>
     <string name="shop_trip_tonight">Einkauf heute Abend</string>
+    <string name="shop_phone_note">Einkaufsliste am Handy: /shop öffnen (Polaris verknüpft es).</string>
+    <string name="lamp_all_off">Alles aus</string>
+    <string name="lamp_both">Beide Lampen</string>
+    <string name="lamp_white">Weiß</string>
+    <string name="lamp_colour">Farbe</string>
+    <string name="lamp_brightness">Helligkeit</string>
+    <string name="lamp_favourites">Favoriten</string>
+    <string name="lamp_save_current_here">Aktuelles Licht hier speichern</string>
+    <string name="lamp_name_optional">Name (optional)</string>
+    <string name="lamp_delete">Löschen</string>
+    <string name="lamp_sleep_timer">Schlaf-Timer</string>
+    <string name="lamp_fading_out">Wird dunkler · noch %1$d Min.</string>
+    <string name="lamp_none">Noch keine Lampen eingerichtet</string>
+    <string name="lamp_not_allowed">Diese Lampen lassen sich nur an ihrem eigenen Panel schalten.</string>
+    <string name="lamp_on">An</string>
+    <string name="lamp_off">Aus</string>
+    <string name="settings_hold_to_unlock">3 Sekunden halten zum Entsperren</string>
+    <string name="updated_to_version">Aktualisiert auf v%1$s</string>
 </resources>

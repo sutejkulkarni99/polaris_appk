@@ -26,8 +26,11 @@ class PackageReplacedReceiver : BroadcastReceiver() {
         prefs.lastInstalledVersionCode = newCode
         prefs.lastInstalledVersionName = newVer
         prefs.pendingUpdateNeedsTap = false
-        prefs.pendingUpdateVersion = ""
-        prefs.pendingUpdateCode = 0
+        if (newCode <= 0L || prefs.pendingUpdateCode <= 0 || newCode != prefs.pendingUpdateCode.toLong()) {
+            prefs.pendingUpdateVersion = ""
+            prefs.pendingUpdateCode = 0
+            prefs.pendingUpdateNotes = ""
+        }
         prefs.pendingUpdateDismissedAtMs = 0L
 
         val launch = Intent(context, MainActivity::class.java).apply {

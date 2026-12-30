@@ -256,6 +256,13 @@ class SettingsDialog(
             }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(36)))
             secAccount.addView(acctRow)
 
+            secAccount.addView(TextView(context).apply {
+                text = context.getString(R.string.shop_phone_note)
+                textSize = 11.5f
+                setTextColor(col(R.color.fg_muted))
+                setPadding(0, dp(6), 0, 0)
+            })
+
             secAccount.addView(PanelSheet.pill(context, context.getString(R.string.shop_my_shops), active = false) {
                 saved = true
                 sheet.dismiss()
@@ -554,6 +561,25 @@ class SettingsDialog(
         secServer.addView(pinLabel)
         secServer.addView(editPin)
         sheet.container.addView(secServer)
+
+        // ---- About ----
+        sheet.container.addView(PanelSheet.sectionTitle(context, "About", topDp = 4))
+        val secAbout = bentoCard()
+        secAbout.addView(TextView(context).apply {
+            text = "Quiet Panel $verText"
+            textSize = 12.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(col(R.color.fg_soft))
+        })
+        if (prefs.lastUpdateNotes.isNotBlank()) {
+            secAbout.addView(TextView(context).apply {
+                text = prefs.lastUpdateNotes
+                textSize = 11.5f
+                setTextColor(col(R.color.fg_muted))
+                setPadding(0, dp(4), 0, 0)
+            })
+        }
+        sheet.container.addView(secAbout)
 
         val adminMode = prefs.accountMode
         if (adminMode != null) {

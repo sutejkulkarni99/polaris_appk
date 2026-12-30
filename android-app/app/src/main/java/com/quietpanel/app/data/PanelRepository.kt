@@ -3,6 +3,9 @@ package com.quietpanel.app.data
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.pm.SigningInfo
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -59,8 +62,15 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
         .addInterceptor(tokenInterceptor)
         .build()
     private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val lightsExecutor = Executors.newSingleThreadExecutor()
     private val voiceExecutor = Executors.newSingleThreadExecutor()
     private val transitExecutor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val throttleLock = Any()
+    private val lastThrottleSendMs = mutableMapOf<String, Long>()
+    private val pendingThrottleRequests = mutableMapOf<String, Pair<JSONObject, (Boolean, String?) -> Unit>>()
+    private val throttleArmedKeys = mutableSetOf<String>()
+    private val throttleRunnables = mutableMapOf<String, Runnable>()
     private val slowClient = client.newBuilder().readTimeout(90, TimeUnit.SECONDS).writeTimeout(30, TimeUnit.SECONDS).build()
     private val failoverClient = client.newBuilder().connectTimeout(5, TimeUnit.SECONDS).build()
     private val geoClient = client.newBuilder().callTimeout(4, TimeUnit.SECONDS).readTimeout(4, TimeUnit.SECONDS).build()
@@ -268,6 +278,14 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
         setSmartDeviceAsync(device, on = !device.isOn, callback = callback)
     }
 
+    private fun parseErrorText(body: String, code: Int): String {
+        return try {
+            JSONObject(body).optString("error", "").trim().ifBlank { "HTTP $code" }
+        } catch (_: Exception) {
+            "HTTP $code"
+        }
+    }
+
     fun setSmartDeviceAsync(
         device: SmartDevice,
         on: Boolean? = null,
@@ -280,7 +298,7 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
             callback(false, "Connect Polaris with smart-home endpoints to control bulbs")
             return
         }
-        ioExecutor.execute {
+        lightsExecutor.execute {
             try {
                 val json = JSONObject().apply {
                     put("id", device.id)
@@ -298,6 +316,7 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
                         callback(true, null)
                         return@execute
                     }
+                    val respText = resp.body?.string().orEmpty()
                     if ((resp.code == 404 || resp.code == 405) && on != null) {
                         val fbPayload = JSONObject().apply {
                             put("id", device.id)
@@ -309,14 +328,153 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
                             .build()
                         client.newCall(fbReq).execute().use { fbResp ->
                             if (fbResp.isSuccessful) callback(true, null)
-                            else callback(false, "HTTP ${fbResp.code}")
+                            else callback(false, parseErrorText(fbResp.body?.string().orEmpty(), fbResp.code))
                         }
                         return@execute
                     }
-                    callback(false, "HTTP ${resp.code}")
+                    callback(false, parseErrorText(respText, resp.code))
                 }
             } catch (e: Exception) {
                 callback(false, e.message ?: "Smart-home update failed")
+            }
+        }
+    }
+
+    fun fetchLightsAsync(callback: (LightsState?, String?) -> Unit) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        if (baseUrl.isEmpty()) {
+            callback(null, "Polaris not configured")
+            return
+        }
+        lightsExecutor.execute {
+            try {
+                val req = Request.Builder()
+                    .url("$baseUrl/api/panel/home/lights")
+                    .header("Cache-Control", "no-store")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val txt = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        callback(null, parseErrorText(txt, resp.code))
+                        return@execute
+                    }
+                    val state = PanelJsonParser.parseLightsState(JSONObject(txt))
+                    callback(state, null)
+                }
+            } catch (e: Exception) {
+                callback(null, e.message ?: "Failed to load lights")
+            }
+        }
+    }
+
+    fun setLightAsync(body: JSONObject, callback: (Boolean, String?) -> Unit) {
+        postLightJsonAsync("/api/panel/home/set", body, callback)
+    }
+
+    fun setLightThrottledAsync(
+        throttleKey: String,
+        body: JSONObject,
+        isFinal: Boolean,
+        callback: (Boolean, String?) -> Unit
+    ) {
+        val copy = JSONObject(body.toString())
+        val sendNow: Pair<JSONObject, (Boolean, String?) -> Unit>?
+        synchronized(throttleLock) {
+            if (isFinal) {
+                throttleRunnables.remove(throttleKey)?.let { mainHandler.removeCallbacks(it) }
+                throttleArmedKeys.remove(throttleKey)
+                pendingThrottleRequests.remove(throttleKey)
+                lastThrottleSendMs[throttleKey] = SystemClock.elapsedRealtime()
+                sendNow = copy to callback
+            } else {
+                pendingThrottleRequests[throttleKey] = copy to callback
+                val now = SystemClock.elapsedRealtime()
+                val last = lastThrottleSendMs[throttleKey] ?: 0L
+                val elapsed = now - last
+                if (elapsed >= 250L && throttleKey !in throttleArmedKeys) {
+                    lastThrottleSendMs[throttleKey] = now
+                    sendNow = pendingThrottleRequests.remove(throttleKey)
+                } else {
+                    sendNow = null
+                    if (throttleKey !in throttleArmedKeys) {
+                        throttleArmedKeys.add(throttleKey)
+                        val delay = (250L - elapsed).coerceIn(1L, 250L)
+                        val task = Runnable {
+                            val next: Pair<JSONObject, (Boolean, String?) -> Unit>?
+                            synchronized(throttleLock) {
+                                throttleArmedKeys.remove(throttleKey)
+                                throttleRunnables.remove(throttleKey)
+                                next = pendingThrottleRequests.remove(throttleKey)
+                                if (next != null) {
+                                    lastThrottleSendMs[throttleKey] = SystemClock.elapsedRealtime()
+                                }
+                            }
+                            if (next != null) {
+                                setLightAsync(next.first, next.second)
+                            }
+                        }
+                        throttleRunnables[throttleKey] = task
+                        mainHandler.postDelayed(task, delay)
+                    }
+                }
+            }
+        }
+        if (sendNow != null) {
+            setLightAsync(sendNow.first, sendNow.second)
+        }
+    }
+
+    fun lightSceneAsync(key: String, id: String = "all", callback: (Boolean, String?) -> Unit) {
+        val body = JSONObject().put("key", key).put("id", id)
+        postLightJsonAsync("/api/panel/home/scene", body, callback)
+    }
+
+    fun lightFavouriteAsync(
+        action: String,
+        slot: Int,
+        name: String? = null,
+        callback: (Boolean, String?) -> Unit
+    ) {
+        val body = JSONObject()
+            .put("action", action)
+            .put("slot", slot)
+        if (action == "save") {
+            body.put("name", (name ?: "").trim().take(20))
+        }
+        postLightJsonAsync("/api/panel/home/favourite", body, callback)
+    }
+
+    fun lightSleepAsync(id: String = "all", minutes: Int, callback: (Boolean, String?) -> Unit) {
+        val body = JSONObject()
+            .put("id", id)
+            .put("minutes", minutes.coerceIn(0, 180))
+        postLightJsonAsync("/api/panel/home/sleep", body, callback)
+    }
+
+    private fun postLightJsonAsync(path: String, body: JSONObject, callback: (Boolean, String?) -> Unit) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        if (baseUrl.isEmpty()) {
+            callback(false, "Polaris not configured")
+            return
+        }
+        val payload = body.toString()
+        lightsExecutor.execute {
+            try {
+                val reqBody = payload.toRequestBody("application/json; charset=utf-8".toMediaType())
+                val req = Request.Builder()
+                    .url("$baseUrl$path")
+                    .post(reqBody)
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val txt = resp.body?.string().orEmpty()
+                    if (resp.isSuccessful) {
+                        callback(true, null)
+                    } else {
+                        callback(false, parseErrorText(txt, resp.code))
+                    }
+                }
+            } catch (e: Exception) {
+                callback(false, e.message ?: "Request failed")
             }
         }
     }
@@ -1568,7 +1726,9 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
     }
 
     fun shutdown() {
+        mainHandler.removeCallbacksAndMessages(null)
         ioExecutor.shutdownNow()
+        lightsExecutor.shutdownNow()
         voiceExecutor.shutdownNow()
         transitExecutor.shutdownNow()
     }
