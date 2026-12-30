@@ -213,6 +213,77 @@ data class LightsState(
     val sleep: List<LightSleepTimer> = emptyList()
 )
 
+data class RoutineLamp(
+    val id: String,
+    val name: String
+)
+
+data class RoutineBackLamp(
+    val mode: String,
+    val brightness: Int? = null,
+    val colorTempK: Int? = null,
+    val hue: Int? = null,
+    val sat: Int? = null
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        val m = when (mode) {
+            "off", "before", "light" -> mode
+            else -> "before"
+        }
+        put("mode", m)
+        if (m == "light") {
+            put("brightness", (brightness ?: 100).coerceIn(1, 100))
+            if (hue != null && sat != null) {
+                put("hue", hue.coerceIn(0, 360))
+                put("sat", sat.coerceIn(0, 100))
+            } else if (colorTempK != null) {
+                put("color_temp_k", colorTempK)
+            }
+        }
+    }
+}
+
+data class RoutineSettings(
+    val leaveLamps: List<String> = emptyList(),
+    val leaveDark: Boolean = true,
+    val backScreen: String = "clock",
+    val backLamps: Map<String, RoutineBackLamp> = emptyMap()
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("leave", JSONObject().apply {
+            val arr = JSONArray()
+            leaveLamps.forEach { arr.put(it) }
+            put("lamps", arr)
+            put("dark", leaveDark)
+        })
+        put("back", JSONObject().apply {
+            put("screen", if (backScreen == "slideshow") "slideshow" else "clock")
+            val lampsObj = JSONObject()
+            backLamps.forEach { (id, cfg) ->
+                lampsObj.put(id, cfg.toJson())
+            }
+            put("lamps", lampsObj)
+        })
+    }
+}
+
+data class RoutinesState(
+    val allowed: Boolean = true,
+    val away: Boolean = false,
+    val sinceSec: Long = 0L,
+    val lamps: List<RoutineLamp> = emptyList(),
+    val settings: RoutineSettings = RoutineSettings()
+)
+
+data class HomeBackResult(
+    val ok: Boolean,
+    val wasAway: Boolean = false,
+    val ids: List<String> = emptyList(),
+    val failed: String = "",
+    val screen: String = "clock",
+    val error: String? = null
+)
+
 data class ShoppingItem(
     val id: String,
     val name: String,
@@ -663,6 +734,103 @@ object PanelJsonParser {
             scenes = scenes,
             favourites = favourites,
             sleep = sleep
+        )
+    }
+
+    fun parseRoutinesState(root: JSONObject): RoutinesState {
+        fun optNullableInt(o: JSONObject, key: String): Int? =
+            if (o.has(key) && !o.isNull(key)) o.optInt(key) else null
+
+        val allowed = root.optBoolean("allowed", true)
+        val away = root.optBoolean("away", false)
+        val sinceSec = if (root.has("since") && !root.isNull("since")) root.optLong("since", 0L) else 0L
+
+        val lamps = mutableListOf<RoutineLamp>()
+        val lampsArr = root.optJSONArray("lamps")
+        if (lampsArr != null) {
+            for (i in 0 until lampsArr.length()) {
+                val o = lampsArr.optJSONObject(i) ?: continue
+                val id = o.optString("id", "").trim()
+                if (id.isEmpty()) continue
+                lamps.add(RoutineLamp(id = id, name = o.optString("name", id).trim().ifBlank { id }))
+            }
+        }
+
+        val settingsObj = root.optJSONObject("settings") ?: JSONObject()
+        val leaveObj = settingsObj.optJSONObject("leave") ?: JSONObject()
+        val leaveLamps = mutableListOf<String>()
+        val llArr = leaveObj.optJSONArray("lamps")
+        if (llArr != null) {
+            for (i in 0 until llArr.length()) {
+                val id = llArr.optString(i, "").trim()
+                if (id.isNotEmpty()) leaveLamps.add(id)
+            }
+        }
+        val leaveDark = leaveObj.optBoolean("dark", true)
+
+        val backObj = settingsObj.optJSONObject("back") ?: JSONObject()
+        val backScreen = if (backObj.optString("screen", "clock").trim().lowercase() == "slideshow") {
+            "slideshow"
+        } else {
+            "clock"
+        }
+        val backLamps = linkedMapOf<String, RoutineBackLamp>()
+        val blObj = backObj.optJSONObject("lamps")
+        if (blObj != null) {
+            val keys = blObj.keys()
+            while (keys.hasNext()) {
+                val id = keys.next()
+                val o = blObj.optJSONObject(id) ?: continue
+                val mode = when (o.optString("mode", "before").trim().lowercase()) {
+                    "off" -> "off"
+                    "light" -> "light"
+                    else -> "before"
+                }
+                backLamps[id] = RoutineBackLamp(
+                    mode = mode,
+                    brightness = optNullableInt(o, "brightness")?.coerceIn(1, 100),
+                    colorTempK = optNullableInt(o, "color_temp_k"),
+                    hue = optNullableInt(o, "hue")?.coerceIn(0, 360),
+                    sat = optNullableInt(o, "sat")?.coerceIn(0, 100)
+                )
+            }
+        }
+
+        return RoutinesState(
+            allowed = allowed,
+            away = away,
+            sinceSec = sinceSec,
+            lamps = lamps,
+            settings = RoutineSettings(
+                leaveLamps = leaveLamps,
+                leaveDark = leaveDark,
+                backScreen = backScreen,
+                backLamps = backLamps
+            )
+        )
+    }
+
+    fun parseHomeBackResult(root: JSONObject, ok: Boolean, error: String? = null): HomeBackResult {
+        val ids = mutableListOf<String>()
+        val arr = root.optJSONArray("ids")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i, "").trim()
+                if (s.isNotEmpty()) ids.add(s)
+            }
+        }
+        val screen = if (root.optString("screen", "clock").trim().lowercase() == "slideshow") {
+            "slideshow"
+        } else {
+            "clock"
+        }
+        return HomeBackResult(
+            ok = ok,
+            wasAway = root.optBoolean("was_away", false),
+            ids = ids,
+            failed = if (root.isNull("failed")) "" else root.optString("failed", "").trim(),
+            screen = screen,
+            error = error
         )
     }
 

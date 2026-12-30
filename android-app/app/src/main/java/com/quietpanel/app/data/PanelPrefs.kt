@@ -312,12 +312,32 @@ class PanelPrefs(context: Context) {
         set(v) = prefs.edit().putString("leave_checklist", v.trim()).apply()
 
     var leaveDelayMin: Int
-        get() = prefs.getInt("leave_delay_min", 10).coerceIn(1, 60)
+        get() = prefs.getInt("leave_delay_min", 2).coerceIn(1, 60)
         set(v) = prefs.edit().putInt("leave_delay_min", v.coerceIn(1, 60)).apply()
 
     var leaveLightsAtMs: Long
         get() = prefs.getLong("leave_lights_at_ms", 0L)
         set(v) = prefs.edit().putLong("leave_lights_at_ms", v).apply()
+
+    // ---- v4.3.0: requested slideshow, one-time leave delay migration, away state, cached routines ----
+    var requestedSlideshowUntilMs: Long
+        get() = prefs.getLong("requested_slideshow_until_ms", 0L)
+        set(v) = prefs.edit().putLong("requested_slideshow_until_ms", v).apply()
+
+    var leaveDelayV43: Boolean
+        get() = prefs.getBoolean("leave_delay_v43", false)
+        set(v) = prefs.edit().putBoolean("leave_delay_v43", v).apply()
+
+    var awaySinceMs: Long
+        get() = prefs.getLong("away_since_ms", 0L)
+        set(v) = prefs.edit().putLong("away_since_ms", v).apply()
+
+    var cachedRoutinesJson: String
+        get() = prefs.getString("cached_routines_json", "") ?: ""
+        set(v) = prefs.edit().putString("cached_routines_json", v).apply()
+
+    fun hasStoredLeaveDelay(): Boolean = prefs.contains("leave_delay_min")
+    fun rawLeaveDelayMin(): Int = prefs.getInt("leave_delay_min", -1)
 
     // ---- v4.0: OLED/LCD display mode, themes, clock style, pinned action, offline shopping queue ----
     var displayMode: String

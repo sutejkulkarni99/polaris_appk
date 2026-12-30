@@ -1244,7 +1244,7 @@ class ClockWeatherController(
         lastVisualDimAlpha = visualDimAlpha
         lastBlackout = blackout
 
-        val bg = if (night) activePalette.bgNight else activePalette.bgDay
+        val bg = if (blackout) Color.BLACK else if (night) activePalette.bgNight else activePalette.bgDay
         binding.rootContainer.setBackgroundColor(bg)
         binding.transitBoard.setBackgroundColor(bg)
 

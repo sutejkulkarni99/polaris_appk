@@ -451,6 +451,104 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
         postLightJsonAsync("/api/panel/home/sleep", body, callback)
     }
 
+    fun cachedRoutines(): RoutinesState? {
+        val raw = prefs.cachedRoutinesJson
+        if (raw.isBlank()) return null
+        return try {
+            PanelJsonParser.parseRoutinesState(JSONObject(raw))
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun fetchRoutinesAsync(callback: (RoutinesState?, String?) -> Unit) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        if (baseUrl.isEmpty()) {
+            callback(null, "Polaris not configured")
+            return
+        }
+        lightsExecutor.execute {
+            try {
+                val req = Request.Builder()
+                    .url("$baseUrl/api/panel/routines")
+                    .header("Cache-Control", "no-store")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val txt = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        callback(null, parseErrorText(txt, resp.code))
+                        return@execute
+                    }
+                    val obj = JSONObject(txt)
+                    val state = PanelJsonParser.parseRoutinesState(obj)
+                    prefs.cachedRoutinesJson = obj.toString()
+                    callback(state, null)
+                }
+            } catch (e: Exception) {
+                callback(null, e.message ?: "Failed to load routines")
+            }
+        }
+    }
+
+    fun saveRoutinesAsync(settings: RoutineSettings, callback: (RoutinesState?, String?) -> Unit) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        if (baseUrl.isEmpty()) {
+            callback(null, "Polaris not configured")
+            return
+        }
+        val payload = JSONObject().put("settings", settings.toJson()).toString()
+        lightsExecutor.execute {
+            try {
+                val reqBody = payload.toRequestBody("application/json; charset=utf-8".toMediaType())
+                val req = Request.Builder()
+                    .url("$baseUrl/api/panel/routines")
+                    .put(reqBody)
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val txt = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        callback(null, parseErrorText(txt, resp.code))
+                        return@execute
+                    }
+                    val obj = JSONObject(txt)
+                    val state = PanelJsonParser.parseRoutinesState(obj)
+                    prefs.cachedRoutinesJson = obj.toString()
+                    callback(state, null)
+                }
+            } catch (e: Exception) {
+                callback(null, e.message ?: "Failed to save routines")
+            }
+        }
+    }
+
+    fun homeBackAsync(callback: (HomeBackResult) -> Unit) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        if (baseUrl.isEmpty()) {
+            callback(HomeBackResult(ok = false, error = "Polaris not configured"))
+            return
+        }
+        lightsExecutor.execute {
+            try {
+                val reqBody = "{}".toRequestBody("application/json; charset=utf-8".toMediaType())
+                val req = Request.Builder()
+                    .url("$baseUrl/api/panel/home/back")
+                    .post(reqBody)
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val txt = resp.body?.string().orEmpty()
+                    val obj = try { JSONObject(txt) } catch (_: Exception) { JSONObject() }
+                    if (!resp.isSuccessful) {
+                        callback(PanelJsonParser.parseHomeBackResult(obj, ok = false, error = parseErrorText(txt, resp.code)))
+                        return@execute
+                    }
+                    callback(PanelJsonParser.parseHomeBackResult(obj, ok = obj.optBoolean("ok", true)))
+                }
+            } catch (e: Exception) {
+                callback(HomeBackResult(ok = false, error = e.message ?: "Request failed"))
+            }
+        }
+    }
+
     private fun postLightJsonAsync(path: String, body: JSONObject, callback: (Boolean, String?) -> Unit) {
         val baseUrl = normalizeUrl(prefs.serverUrl)
         if (baseUrl.isEmpty()) {
@@ -873,7 +971,7 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
             callback(false, 0, "Polaris not configured")
             return
         }
-        ioExecutor.execute {
+        lightsExecutor.execute {
             try {
                 val reqBody = "{}".toRequestBody("application/json; charset=utf-8".toMediaType())
                 val req = Request.Builder()
@@ -886,7 +984,7 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
                     if (resp.isSuccessful) {
                         callback(o.optBoolean("ok", true), o.optInt("count", 0), null)
                     } else {
-                        callback(false, 0, o.optString("error").ifBlank { "HTTP ${resp.code}" })
+                        callback(false, 0, parseErrorText(txt, resp.code))
                     }
                 }
             } catch (e: Exception) {

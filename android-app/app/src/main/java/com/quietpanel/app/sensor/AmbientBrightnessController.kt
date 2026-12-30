@@ -43,6 +43,7 @@ class AmbientBrightnessController(
     private var autoDimEnabled: Boolean = true
     private var forceNightDimForOverheat: Boolean = false
     private var nightBlackoutEnabled: Boolean = false
+    private var awayDark: Boolean = false
     private var forceWake: Boolean = false
     private var temporaryWakeUntilMs: Long = 0L
     private var backlightFirstDim: Boolean = false
@@ -84,6 +85,15 @@ class AmbientBrightnessController(
         nightBlackoutEnabled = enabled
         recompute(snap = false)
     }
+
+    fun setAwayDark(dark: Boolean) {
+        if (awayDark != dark) {
+            awayDark = dark
+            recompute(snap = false)
+        }
+    }
+
+    fun isAwayDark(): Boolean = awayDark
 
     /**
      * For LCD panels, prioritize lowering the hardware backlight over alpha-dimming pixels,
@@ -163,12 +173,12 @@ class AmbientBrightnessController(
         }
 
         val awakeOverride = forceWake || now < temporaryWakeUntilMs
-        val blackout = sleep && nightBlackoutEnabled && !awakeOverride && !forceNightDimForOverheat
+        val blackout = (awayDark || (sleep && nightBlackoutEnabled)) && !awakeOverride && !forceNightDimForOverheat
 
         val (baseBright, baseAlpha) = computeBrightness(emaLux, isNight)
         val (targetBright, targetAlpha) = when {
             blackout -> 0.01f to 0.0f
-            !forceNightDimForOverheat && isNight && awakeOverride -> max(baseBright, 0.35f) to 1.0f
+            !forceNightDimForOverheat && (isNight || awayDark) && awakeOverride -> max(baseBright, 0.35f) to 1.0f
             else -> baseBright to baseAlpha
         }
         animateWindowBrightness(targetBright, snap)

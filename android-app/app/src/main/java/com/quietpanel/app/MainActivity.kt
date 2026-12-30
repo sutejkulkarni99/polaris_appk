@@ -45,6 +45,7 @@ import com.quietpanel.app.data.PanelPrefs
 import com.quietpanel.app.data.PanelRepository
 import com.quietpanel.app.data.PanelSummary
 import com.quietpanel.app.data.PanelUpdater
+import com.quietpanel.app.data.RoutinesState
 import com.quietpanel.app.data.SmartDevice
 import com.quietpanel.app.databinding.ActivityMainBinding
 import com.quietpanel.app.sensor.AmbientBrightnessController
@@ -56,6 +57,7 @@ import com.quietpanel.app.ui.DisplayProfileManager
 import com.quietpanel.app.ui.HealthDialog
 import com.quietpanel.app.ui.MyShopsDialog
 import com.quietpanel.app.ui.PairDialog
+import com.quietpanel.app.ui.PanelSheet
 import com.quietpanel.app.ui.PinPadDialog
 import com.quietpanel.app.ui.SettingsDialog
 import com.quietpanel.app.ui.SetupDialog
@@ -91,7 +93,22 @@ class MainActivity : AppCompatActivity() {
     private var openDialogCount: Int = 0
     private val isDialogOpen: Boolean get() = openDialogCount > 0
     private var isVoiceRinging: Boolean = false
+    private var isVoiceUiActive: Boolean = false
     private var isResumedState: Boolean = false
+    private var holdClockUntilNextTouch: Boolean = false
+    private var requestedSlideshowIgnoreSleep: Boolean = false
+    private var awayTapWakeUntilMs: Long = 0L
+    private var lastRoutinesFetchMs: Long = 0L
+    private var routinesStartupChecked: Boolean = false
+    private var cachedRoutines: RoutinesState? = null
+    private val hideAwayCardRunnable = Runnable {
+        awayTapWakeUntilMs = 0L
+        binding.awayCard.visibility = View.GONE
+        syncWakeOverride()
+    }
+
+    private fun isAway(): Boolean = prefs.awaySinceMs > 0L
+    private fun isRequestedSlideshowActive(): Boolean = prefs.requestedSlideshowUntilMs > System.currentTimeMillis()
 
     // v2
     private lateinit var voice: VoiceController
@@ -176,6 +193,14 @@ class MainActivity : AppCompatActivity() {
 
         prefs = PanelPrefs(this)
         repository = PanelRepository(this, prefs)
+        if (!prefs.leaveDelayV43) {
+            prefs.leaveDelayV43 = true
+            if (prefs.hasStoredLeaveDelay() && prefs.rawLeaveDelayMin() == 10) {
+                prefs.leaveDelayMin = 2
+                repository.setDevicePrefsAsync(JSONObject().put("leave_delay_min", 2))
+            }
+        }
+        cachedRoutines = repository.cachedRoutines()
         updater = PanelUpdater(this, prefs, repository) { syncUpdateCard() }
         val installedCode = repository.appVersionCode
         if (prefs.pendingUpdateCode > 0 && installedCode == prefs.pendingUpdateCode.toLong()) {
@@ -324,7 +349,7 @@ class MainActivity : AppCompatActivity() {
             repository = repository,
             onActivity = {
                 lastTouchMs = System.currentTimeMillis()
-                if (slideshowActive) hideSlideshow()
+                if (slideshowActive && !isRequestedSlideshowActive()) hideSlideshow()
             },
             onNeedPermission = { ensurePermissions(force = true) },
             onShowTransit = { arr, stop -> transitArrivals = arr; transitStop = stop; showTransitManual(refetch = true) },
@@ -334,19 +359,70 @@ class MainActivity : AppCompatActivity() {
                 syncWakeOverride()
             },
             onShowShopping = { openShopping() },
-            onLeaving = { s -> leaving.start(s) },
-            onLeavingCancel = { leaving.cancel() }
+            onLeaving = { s ->
+                leaving.start(s)
+                syncLeavingCard()
+            },
+            onLeavingCancel = {
+                leaving.cancel()
+                syncLeavingCard()
+            },
+            onSlideshow = { on, mins ->
+                if (on) {
+                    startRequestedSlideshow(mins)
+                } else {
+                    stopRequestedSlideshow(holdClock = true)
+                }
+            },
+            onBack = { _ ->
+                exitAway()
+            },
+            onVoiceUiActiveChanged = { active ->
+                isVoiceUiActive = active
+                syncWakeOverride()
+            },
+            isAway = { isAway() }
         )
         leaving = LeavingRoutine(
             prefs = prefs,
             repository = repository,
-            onChanged = { uiController.syncQuickDeck(voice.keeper, currentSummary?.smartDevices.orEmpty()) },
-            onNotice = { title, text -> voice.notice(title, text) }
+            onChanged = {
+                syncLeavingCard()
+                uiController.syncQuickDeck(voice.keeper, currentSummary?.smartDevices.orEmpty())
+            },
+            onNotice = { title, text -> voice.notice(title, text) },
+            onAllOffResult = { ok, _, err ->
+                if (ok) {
+                    enterAway()
+                } else if (!err.isNullOrBlank()) {
+                    Toast.makeText(this, err, Toast.LENGTH_LONG).show()
+                }
+            }
         )
+        binding.btnKeepLightsOn.setOnClickListener { v ->
+            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            leaving.cancel()
+            syncLeavingCard()
+        }
+        binding.btnLeaveNow.setOnClickListener { v ->
+            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            leaving.leaveNow()
+            syncLeavingCard()
+        }
+        binding.btnImBack.setOnClickListener { v ->
+            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            handleImBackButton()
+        }
         uiController.leavingLabel = { leaving.label() }
         uiController.onLeavingTap = { voice.startLeavingByTap() }
         uiController.onLeavingCancelTap = { leaving.cancel() }
         brightnessController.setNightBlackoutEnabled(prefs.nightBlackout)
+        if (isAway()) {
+            brightnessController.setAwayDark(cachedRoutines?.settings?.leaveDark ?: true)
+        }
+        if (prefs.requestedSlideshowUntilMs in 1L..System.currentTimeMillis()) {
+            prefs.requestedSlideshowUntilMs = 0L
+        }
         binding.micButton.setOnClickListener { voice.startListening("tap") }
         binding.micButton.setOnLongClickListener { showTransitManual(); true }
         binding.timerBadge.setOnClickListener { openTimers() }
@@ -420,6 +496,7 @@ class MainActivity : AppCompatActivity() {
             uiController.bindSummary(it)
         }
         syncUpdateCard()
+        syncLeavingCard()
         if (prefs.panelToken.isNotBlank()) {
             repository.fetchMeAsync { _, _, _, _ ->
                 mainHandler.post {
@@ -427,6 +504,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        syncRoutinesIfDue(force = true)
     }
 
     override fun onResume() {
@@ -458,6 +536,17 @@ class MainActivity : AppCompatActivity() {
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
             lastTouchMs = System.currentTimeMillis()
+            holdClockUntilNextTouch = false
+            if (isAway() && brightnessController.isAwayDark()) {
+                val wasDark = brightnessController.isBlackoutActive()
+                awayTapWakeUntilMs = System.currentTimeMillis() + 15_000L
+                brightnessController.triggerTemporaryWake(15_000L)
+                binding.awayCard.visibility = View.VISIBLE
+                mainHandler.removeCallbacks(hideAwayCardRunnable)
+                mainHandler.postDelayed(hideAwayCardRunnable, 15_000L)
+                syncWakeOverride()
+                if (wasDark) return true
+            }
         }
         return super.dispatchTouchEvent(ev)
     }
@@ -511,17 +600,44 @@ class MainActivity : AppCompatActivity() {
         uiController.evaluateSmartDeck(inTransitWindow(), transitData != null, voice.keeper)
         uiController.syncQuickDeck(voice.keeper, currentSummary?.smartDevices.orEmpty())
 
-        val light = brightnessController.currentLightState()
-        if (slideshowActive && light.isSleep) {
-            hideSlideshow()
+        val now = System.currentTimeMillis()
+        syncLeavingCard()
+        syncRoutinesIfDue(force = false)
+        if (isAway() && awayTapWakeUntilMs > 0L && now >= awayTapWakeUntilMs) {
+            awayTapWakeUntilMs = 0L
+            binding.awayCard.visibility = View.GONE
+            syncWakeOverride()
         }
 
-        val frameUrl = currentSummary?.frameUrl.orEmpty()
-        val idleSec = currentSummary?.idleSeconds ?: 120
-        if (!slideshowActive && frameUrl.isNotBlank() && !light.isSleep && !brightnessController.isBlackoutActive() &&
-            !isDialogOpen && !inTransitWindow() && !transit.isShowing &&
-            (System.currentTimeMillis() - lastTouchMs) > idleSec * 1000L) {
-            showSlideshow()
+        val light = brightnessController.currentLightState()
+        val reqUntil = prefs.requestedSlideshowUntilMs
+        if (reqUntil in 1L..now) {
+            stopRequestedSlideshow(holdClock = true)
+        } else if (reqUntil == Long.MAX_VALUE) {
+            if (!light.isSleep) {
+                requestedSlideshowIgnoreSleep = false
+            }
+            if (light.isSleep && !requestedSlideshowIgnoreSleep) {
+                if (slideshowActive) hideSlideshow(clearRequest = false)
+            } else if (!slideshowActive && !isAway() && !isDialogOpen && currentSummary?.frameUrl.orEmpty().isNotBlank()) {
+                showSlideshow()
+            }
+        } else if (reqUntil > now) {
+            if (!slideshowActive && !isAway() && !isDialogOpen && currentSummary?.frameUrl.orEmpty().isNotBlank()) {
+                showSlideshow()
+            }
+        } else {
+            if (slideshowActive && light.isSleep) {
+                hideSlideshow(clearRequest = false)
+            }
+            val frameUrl = currentSummary?.frameUrl.orEmpty()
+            val idleSec = currentSummary?.idleSeconds ?: 120
+            if (!slideshowActive && frameUrl.isNotBlank() && !light.isSleep && !brightnessController.isBlackoutActive() &&
+                !isDialogOpen && !inTransitWindow() && !transit.isShowing &&
+                !holdClockUntilNextTouch && !isAway() &&
+                (now - lastTouchMs) > idleSec * 1000L) {
+                showSlideshow()
+            }
         }
 
         // Report battery, lux & device telemetry back to Polaris every 60s
@@ -579,7 +695,7 @@ class MainActivity : AppCompatActivity() {
         val ann = sum.announce
         if (ann != null && ann.id != lastAnnounceId) {
             lastAnnounceId = ann.id
-            if (slideshowActive) hideSlideshow()
+            if (slideshowActive && !isRequestedSlideshowActive()) hideSlideshow()
             voice.playAnnouncement(ann)
         }
         repository.flushOfflineShoppingQueueAsync { flushed ->
@@ -985,6 +1101,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showTransitManual(refetch: Boolean = false) {
+        if (isRequestedSlideshowActive()) return
         if (slideshowActive) hideSlideshow()
         lastTouchMs = System.currentTimeMillis()
         transitManualUntil = System.currentTimeMillis() + 90_000L
@@ -1279,7 +1396,11 @@ class MainActivity : AppCompatActivity() {
         return true
     }
 
-    private fun hideSlideshow() {
+    private fun hideSlideshow(clearRequest: Boolean = true) {
+        if (clearRequest) {
+            prefs.requestedSlideshowUntilMs = 0L
+            requestedSlideshowIgnoreSleep = false
+        }
         slideshowPaused = false
         binding.btnSlidePause.text = "Pause"
         mainHandler.removeCallbacks(slideshowHudHideRunnable)
@@ -1298,8 +1419,117 @@ class MainActivity : AppCompatActivity() {
         syncUpdateCard()
     }
 
+    private fun startRequestedSlideshow(minutes: Int?) {
+        val frameUrl = currentSummary?.frameUrl.orEmpty()
+        if (frameUrl.isBlank()) {
+            prefs.requestedSlideshowUntilMs = 0L
+            requestedSlideshowIgnoreSleep = false
+            Toast.makeText(this, getString(R.string.no_photos_set_up), Toast.LENGTH_SHORT).show()
+            return
+        }
+        PanelSheet.dismissAll()
+        holdClockUntilNextTouch = false
+        if (minutes != null && minutes > 0) {
+            prefs.requestedSlideshowUntilMs = System.currentTimeMillis() + minutes * 60_000L
+            requestedSlideshowIgnoreSleep = true
+        } else {
+            prefs.requestedSlideshowUntilMs = Long.MAX_VALUE
+            requestedSlideshowIgnoreSleep = prefs.isInSleepWindow()
+        }
+        showSlideshow()
+    }
+
+    private fun stopRequestedSlideshow(holdClock: Boolean) {
+        prefs.requestedSlideshowUntilMs = 0L
+        requestedSlideshowIgnoreSleep = false
+        if (holdClock) {
+            holdClockUntilNextTouch = true
+        }
+        if (slideshowActive) {
+            hideSlideshow(clearRequest = false)
+        }
+    }
+
+    private fun syncLeavingCard() {
+        val countdown = leaving.formattedCountdown()
+        if (countdown != null) {
+            binding.leavingCardText.text = getString(R.string.lights_off_in, countdown)
+            binding.leavingCard.visibility = View.VISIBLE
+        } else {
+            binding.leavingCard.visibility = View.GONE
+        }
+    }
+
+    private fun enterAway(sinceMs: Long = System.currentTimeMillis()) {
+        prefs.awaySinceMs = sinceMs
+        prefs.requestedSlideshowUntilMs = 0L
+        requestedSlideshowIgnoreSleep = false
+        holdClockUntilNextTouch = false
+        if (slideshowActive) hideSlideshow(clearRequest = true)
+        PanelSheet.dismissAll()
+        awayTapWakeUntilMs = 0L
+        mainHandler.removeCallbacks(hideAwayCardRunnable)
+        binding.awayCard.visibility = View.GONE
+        val dark = (cachedRoutines ?: repository.cachedRoutines())?.settings?.leaveDark ?: true
+        brightnessController.setAwayDark(dark)
+        syncWakeOverride()
+        voice.tick()
+    }
+
+    private fun exitAway() {
+        prefs.awaySinceMs = 0L
+        awayTapWakeUntilMs = 0L
+        mainHandler.removeCallbacks(hideAwayCardRunnable)
+        binding.awayCard.visibility = View.GONE
+        brightnessController.setAwayDark(false)
+        syncWakeOverride()
+        voice.tick()
+    }
+
+    private fun handleImBackButton() {
+        binding.btnImBack.isEnabled = false
+        repository.homeBackAsync { res ->
+            mainHandler.post {
+                binding.btnImBack.isEnabled = true
+                if (!res.ok && !res.error.isNullOrBlank()) {
+                    Toast.makeText(this, res.error, Toast.LENGTH_LONG).show()
+                } else if (res.failed.isNotBlank()) {
+                    Toast.makeText(this, res.failed, Toast.LENGTH_LONG).show()
+                }
+                exitAway()
+                if (res.screen == "slideshow") {
+                    startRequestedSlideshow(null)
+                }
+            }
+        }
+    }
+
+    private fun syncRoutinesIfDue(force: Boolean) {
+        val now = System.currentTimeMillis()
+        if (!force && lastRoutinesFetchMs > 0L && now - lastRoutinesFetchMs < 5 * 60_000L) return
+        if (prefs.serverUrl.isBlank()) return
+        lastRoutinesFetchMs = now
+        repository.fetchRoutinesAsync { state, _ ->
+            mainHandler.post {
+                if (state == null) return@post
+                cachedRoutines = state
+                val isStartupCheck = !routinesStartupChecked
+                routinesStartupChecked = true
+                if (isAway() && !state.away) {
+                    exitAway()
+                } else if (isStartupCheck && !isAway() && state.away) {
+                    val sinceMs = if (state.sinceSec > 0L) state.sinceSec * 1000L else System.currentTimeMillis()
+                    enterAway(sinceMs)
+                } else if (isAway() && state.away) {
+                    brightnessController.setAwayDark(state.settings.leaveDark)
+                }
+            }
+        }
+    }
+
     private fun syncWakeOverride() {
-        brightnessController.setForceWake(isDialogOpen || isVoiceRinging)
+        val tapAwake = isAway() && System.currentTimeMillis() < awayTapWakeUntilMs
+        brightnessController.setForceWake(isDialogOpen || isVoiceRinging || isVoiceUiActive || tapAwake)
     }
 
     private fun syncUpdateCard() {

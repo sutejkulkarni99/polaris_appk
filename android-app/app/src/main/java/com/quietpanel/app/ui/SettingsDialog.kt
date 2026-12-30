@@ -2,7 +2,9 @@ package com.quietpanel.app.ui
 
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
@@ -13,15 +15,21 @@ import android.view.View
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
 import androidx.core.widget.ImageViewCompat
 import com.quietpanel.app.R
+import com.quietpanel.app.data.LightColorPreset
+import com.quietpanel.app.data.LightWhitePreset
 import com.quietpanel.app.data.PanelAction
 import com.quietpanel.app.data.PanelPrefs
 import com.quietpanel.app.data.PanelRepository
+import com.quietpanel.app.data.RoutineBackLamp
+import com.quietpanel.app.data.RoutineSettings
+import com.quietpanel.app.data.RoutinesState
 import org.json.JSONObject
 import java.util.Locale
 
@@ -52,10 +60,12 @@ class SettingsDialog(
     fun show() {
         activeSheet?.dismiss()
         var saved = false
+        var routineClosed = false
         lateinit var sheet: PanelSheet.SheetHandle
         sheet = PanelSheet.create(
             context = context,
             onDismissed = {
+                routineClosed = true
                 mainHandler.removeCallbacksAndMessages(null)
                 voiceLabSection?.cancel()
                 voiceLabSection = null
@@ -405,6 +415,379 @@ class SettingsDialog(
 
         sheet.container.addView(secVoice)
 
+        // ---- Leaving & coming back (v4.3.0) ----
+        sheet.container.addView(PanelSheet.sectionTitle(context, context.getString(R.string.routine_title), topDp = 4))
+        val secRoutines = bentoCard()
+        sheet.container.addView(secRoutines)
+
+        var routinesLoaded = false
+        var routinesAllowed = false
+        var originalRoutinesJson = ""
+        var routinesState: RoutinesState? = null
+        var lightWhites: List<LightWhitePreset> = emptyList()
+        var lightColors: List<LightColorPreset> = emptyList()
+        val editLeaveLamps = linkedSetOf<String>()
+        var editLeaveDark = true
+        var editBackScreen = "clock"
+        val editBackLamps = linkedMapOf<String, RoutineBackLamp>()
+
+        fun buildRoutineSettings(): RoutineSettings = RoutineSettings(
+            leaveLamps = routinesState?.lamps?.map { it.id }?.filter { it in editLeaveLamps } ?: editLeaveLamps.toList(),
+            leaveDark = editLeaveDark,
+            backScreen = editBackScreen,
+            backLamps = LinkedHashMap(editBackLamps)
+        )
+
+        fun renderRoutinesCard() {
+            if (routineClosed) return
+            secRoutines.removeAllViews()
+            val st = routinesState
+            if (!routinesLoaded || st == null) {
+                secRoutines.alpha = 1f
+                secRoutines.addView(TextView(context).apply {
+                    text = context.getString(R.string.polaris_not_reachable)
+                    textSize = 12.5f
+                    setTextColor(col(R.color.fg_muted))
+                })
+                return
+            }
+
+            val allowed = st.allowed
+            secRoutines.alpha = if (allowed) 1f else 0.45f
+
+            // When I leave
+            secRoutines.addView(TextView(context).apply {
+                text = context.getString(R.string.routine_when_leave)
+                textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(col(R.color.fg_muted))
+                setPadding(0, 0, 0, dp(4))
+            })
+            st.lamps.forEach { lamp ->
+                val lampSw = sw(context.getString(R.string.routine_lamp_off, lamp.name), lamp.id in editLeaveLamps).apply {
+                    isEnabled = allowed
+                    setOnCheckedChangeListener { _, checked ->
+                        if (!allowed) return@setOnCheckedChangeListener
+                        if (checked) editLeaveLamps.add(lamp.id) else editLeaveLamps.remove(lamp.id)
+                    }
+                }
+                secRoutines.addView(lampSw)
+            }
+            val swDark = sw(context.getString(R.string.routine_dark_screen), editLeaveDark).apply {
+                isEnabled = allowed
+                setOnCheckedChangeListener { _, checked ->
+                    if (!allowed) return@setOnCheckedChangeListener
+                    editLeaveDark = checked
+                }
+            }
+            secRoutines.addView(swDark)
+
+            // When I'm back
+            secRoutines.addView(TextView(context).apply {
+                text = context.getString(R.string.routine_when_back)
+                textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(col(R.color.fg_muted))
+                setPadding(0, dp(12), 0, dp(4))
+            })
+            st.lamps.forEach { lamp ->
+                val cfg = editBackLamps[lamp.id] ?: RoutineBackLamp("before")
+                val lampWrap = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        bottomMargin = dp(8)
+                    }
+                }
+                lampWrap.addView(TextView(context).apply {
+                    text = lamp.name
+                    textSize = 13f
+                    setTextColor(col(R.color.fg_soft))
+                    setPadding(0, dp(2), 0, dp(4))
+                })
+                val modeRow = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                }
+                val modeOptions = listOf(
+                    context.getString(R.string.routine_stay_off) to "off",
+                    context.getString(R.string.routine_as_before) to "before",
+                    context.getString(R.string.routine_set_light) to "light"
+                )
+                modeOptions.forEachIndexed { idx, (label, modeKey) ->
+                    val pill = PanelSheet.pill(context, label, active = cfg.mode == modeKey) {
+                        if (!allowed) return@pill
+                        val current = editBackLamps[lamp.id] ?: RoutineBackLamp("before")
+                        editBackLamps[lamp.id] = if (modeKey == "light") {
+                            current.copy(
+                                mode = "light",
+                                brightness = (current.brightness ?: 60).coerceIn(1, 100),
+                                colorTempK = if (current.hue == null && current.colorTempK == null) {
+                                    lightWhites.firstOrNull()?.k ?: 2700
+                                } else {
+                                    current.colorTempK
+                                }
+                            )
+                        } else {
+                            RoutineBackLamp(mode = modeKey)
+                        }
+                        renderRoutinesCard()
+                    }.apply {
+                        isEnabled = allowed
+                        textSize = 11.5f
+                        layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f).apply {
+                            if (idx < modeOptions.lastIndex) marginEnd = dp(6)
+                        }
+                    }
+                    modeRow.addView(pill)
+                }
+                lampWrap.addView(modeRow)
+
+                if (cfg.mode == "light") {
+                    val curBri = (cfg.brightness ?: 60).coerceIn(1, 100)
+                    val briRow = LinearLayout(context).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(0, dp(6), 0, dp(2))
+                    }
+                    val briValTv = TextView(context).apply {
+                        text = "$curBri %"
+                        textSize = 11.5f
+                        typeface = Typeface.MONOSPACE
+                        setTextColor(col(R.color.fg_primary))
+                        gravity = Gravity.END
+                        layoutParams = LinearLayout.LayoutParams(dp(44), LinearLayout.LayoutParams.WRAP_CONTENT)
+                    }
+                    val briSeek = SeekBar(context).apply {
+                        max = 99
+                        progress = (curBri - 1).coerceIn(0, 99)
+                        isEnabled = allowed
+                        progressTintList = ColorStateList.valueOf(col(R.color.accent))
+                        thumbTintList = ColorStateList.valueOf(col(R.color.accent))
+                        layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f)
+                        setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                                if (!fromUser || !allowed) return
+                                val pct = (progress + 1).coerceIn(1, 100)
+                                briValTv.text = "$pct %"
+                                val latest = editBackLamps[lamp.id] ?: RoutineBackLamp("light")
+                                editBackLamps[lamp.id] = latest.copy(mode = "light", brightness = pct)
+                            }
+                            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+                        })
+                    }
+                    briRow.addView(briSeek)
+                    briRow.addView(briValTv)
+                    lampWrap.addView(briRow)
+
+                    if (lightWhites.isNotEmpty()) {
+                        lightWhites.chunked(3).forEach { chunk ->
+                            val wRow = LinearLayout(context).apply {
+                                orientation = LinearLayout.HORIZONTAL
+                                layoutParams = LinearLayout.LayoutParams(
+                                    LinearLayout.LayoutParams.MATCH_PARENT,
+                                    LinearLayout.LayoutParams.WRAP_CONTENT
+                                ).apply {
+                                    topMargin = dp(5)
+                                }
+                            }
+                            chunk.forEachIndexed { cIdx, preset ->
+                                val active = cfg.hue == null && cfg.colorTempK == preset.k
+                                val cell = LinearLayout(context).apply {
+                                    orientation = LinearLayout.HORIZONTAL
+                                    gravity = Gravity.CENTER_VERTICAL
+                                    setPadding(dp(8), dp(6), dp(8), dp(6))
+                                    isEnabled = allowed
+                                    background = GradientDrawable().apply {
+                                        shape = GradientDrawable.RECTANGLE
+                                        cornerRadius = dp(10).toFloat()
+                                        setColor(col(if (active) R.color.accent_dim else R.color.surface_elevated))
+                                        setStroke(dp(1), col(if (active) R.color.accent else R.color.border_hairline))
+                                    }
+                                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                                        if (cIdx < 2) marginEnd = dp(5)
+                                    }
+                                    setOnClickListener {
+                                        if (!allowed) return@setOnClickListener
+                                        val latest = editBackLamps[lamp.id] ?: RoutineBackLamp("light")
+                                        editBackLamps[lamp.id] = latest.copy(
+                                            mode = "light",
+                                            brightness = (latest.brightness ?: 60).coerceIn(1, 100),
+                                            colorTempK = preset.k,
+                                            hue = null,
+                                            sat = null
+                                        )
+                                        renderRoutinesCard()
+                                    }
+                                }
+                                cell.addView(View(context).apply {
+                                    background = GradientDrawable().apply {
+                                        shape = GradientDrawable.OVAL
+                                        setColor(kelvinToColorInt(preset.k))
+                                    }
+                                    layoutParams = LinearLayout.LayoutParams(dp(12), dp(12)).apply { marginEnd = dp(6) }
+                                })
+                                cell.addView(TextView(context).apply {
+                                    text = preset.name
+                                    textSize = 10.5f
+                                    maxLines = 1
+                                    ellipsize = TextUtils.TruncateAt.END
+                                    setTextColor(col(if (active) R.color.accent else R.color.fg_soft))
+                                })
+                                wRow.addView(cell)
+                            }
+                            repeat(3 - chunk.size) {
+                                wRow.addView(View(context).apply {
+                                    layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+                                })
+                            }
+                            lampWrap.addView(wRow)
+                        }
+                    }
+
+                    if (lightColors.isNotEmpty()) {
+                        lightColors.chunked(5).forEach { chunk ->
+                            val cRow = LinearLayout(context).apply {
+                                orientation = LinearLayout.HORIZONTAL
+                                layoutParams = LinearLayout.LayoutParams(
+                                    LinearLayout.LayoutParams.MATCH_PARENT,
+                                    LinearLayout.LayoutParams.WRAP_CONTENT
+                                ).apply {
+                                    topMargin = dp(6)
+                                }
+                            }
+                            chunk.forEachIndexed { cIdx, preset ->
+                                val active = cfg.hue == preset.hue && cfg.sat == preset.sat
+                                val cell = LinearLayout(context).apply {
+                                    orientation = LinearLayout.VERTICAL
+                                    gravity = Gravity.CENTER_HORIZONTAL
+                                    isEnabled = allowed
+                                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                                        if (cIdx < 4) marginEnd = dp(4)
+                                    }
+                                    setOnClickListener {
+                                        if (!allowed) return@setOnClickListener
+                                        val latest = editBackLamps[lamp.id] ?: RoutineBackLamp("light")
+                                        editBackLamps[lamp.id] = latest.copy(
+                                            mode = "light",
+                                            brightness = (latest.brightness ?: 60).coerceIn(1, 100),
+                                            colorTempK = null,
+                                            hue = preset.hue.coerceIn(0, 360),
+                                            sat = preset.sat.coerceIn(0, 100)
+                                        )
+                                        renderRoutinesCard()
+                                    }
+                                }
+                                val swatchColor = Color.HSVToColor(
+                                    floatArrayOf(preset.hue.coerceIn(0, 360).toFloat(), preset.sat.coerceIn(0, 100) / 100f, 1f)
+                                )
+                                cell.addView(View(context).apply {
+                                    background = GradientDrawable().apply {
+                                        shape = GradientDrawable.OVAL
+                                        setColor(swatchColor)
+                                        setStroke(dp(if (active) 2 else 1), if (active) col(R.color.accent) else Color.argb(90, 255, 255, 255))
+                                    }
+                                    layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply { bottomMargin = dp(2) }
+                                })
+                                cell.addView(TextView(context).apply {
+                                    text = preset.name
+                                    textSize = 9.5f
+                                    maxLines = 1
+                                    ellipsize = TextUtils.TruncateAt.END
+                                    gravity = Gravity.CENTER
+                                    setTextColor(col(if (active) R.color.accent else R.color.fg_soft))
+                                })
+                                cRow.addView(cell)
+                            }
+                            repeat(5 - chunk.size) {
+                                cRow.addView(View(context).apply {
+                                    layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+                                })
+                            }
+                            lampWrap.addView(cRow)
+                        }
+                    }
+                }
+                secRoutines.addView(lampWrap)
+            }
+
+            // Screen when I'm back
+            secRoutines.addView(TextView(context).apply {
+                text = context.getString(R.string.routine_screen_back)
+                textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(col(R.color.fg_muted))
+                setPadding(0, dp(6), 0, dp(4))
+            })
+            val screenRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            listOf(
+                context.getString(R.string.routine_screen_clock) to "clock",
+                context.getString(R.string.routine_screen_slideshow) to "slideshow"
+            ).forEachIndexed { idx, (label, key) ->
+                screenRow.addView(
+                    PanelSheet.pill(context, label, active = editBackScreen == key) {
+                        if (!allowed) return@pill
+                        editBackScreen = key
+                        renderRoutinesCard()
+                    }.apply {
+                        isEnabled = allowed
+                        textSize = 12f
+                        layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f).apply {
+                            if (idx == 0) marginEnd = dp(8)
+                        }
+                    }
+                )
+            }
+            secRoutines.addView(screenRow)
+        }
+
+        secRoutines.addView(TextView(context).apply {
+            text = "…"
+            textSize = 12.5f
+            setTextColor(col(R.color.fg_muted))
+        })
+
+        repository.fetchRoutinesAsync { st, _ ->
+            mainHandler.post {
+                if (routineClosed) return@post
+                if (st == null) {
+                    routinesLoaded = false
+                    routinesAllowed = false
+                    routinesState = null
+                    renderRoutinesCard()
+                    return@post
+                }
+                routinesState = st
+                routinesLoaded = true
+                routinesAllowed = st.allowed
+                editLeaveLamps.clear()
+                editLeaveLamps.addAll(st.settings.leaveLamps)
+                editLeaveDark = st.settings.leaveDark
+                editBackScreen = st.settings.backScreen
+                editBackLamps.clear()
+                st.lamps.forEach { lamp ->
+                    editBackLamps[lamp.id] = st.settings.backLamps[lamp.id] ?: RoutineBackLamp("before")
+                }
+                st.settings.backLamps.forEach { (id, cfg) ->
+                    if (!editBackLamps.containsKey(id)) editBackLamps[id] = cfg
+                }
+                originalRoutinesJson = buildRoutineSettings().toJson().toString()
+                renderRoutinesCard()
+            }
+        }
+        repository.fetchLightsAsync { ls, _ ->
+            mainHandler.post {
+                if (routineClosed || ls == null) return@post
+                lightWhites = ls.whites
+                lightColors = ls.colors
+                if (routinesLoaded) renderRoutinesCard()
+            }
+        }
+
         if (prefs.isDev) {
             voiceLabSection = VoiceLabSection(context, repository) { msg ->
                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
@@ -694,6 +1077,19 @@ class SettingsDialog(
                         .put("leave_checklist", prefs.leaveChecklist)
                         .put("leave_delay_min", prefs.leaveDelayMin)
                 )
+            }
+            if (routinesLoaded && routinesAllowed) {
+                val updated = buildRoutineSettings()
+                if (updated.toJson().toString() != originalRoutinesJson) {
+                    val appCtx = context.applicationContext
+                    repository.saveRoutinesAsync(updated) { _, err ->
+                        if (!err.isNullOrBlank()) {
+                            Handler(Looper.getMainLooper()).post {
+                                Toast.makeText(appCtx, err, Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                }
             }
             if (prefs.panelToken.isNotBlank()) {
                 repository.uploadProfileAsync(force = true)

@@ -26,6 +26,12 @@ import kotlin.math.min
 
 object PanelSheet {
 
+    private val openHandles = mutableListOf<SheetHandle>()
+
+    fun dismissAll() {
+        openHandles.toList().forEach { it.dismiss() }
+    }
+
     class SheetHandle(
         val dialog: Dialog,
         val container: LinearLayout,
@@ -191,10 +197,6 @@ object PanelSheet {
             setGravity(Gravity.CENTER)
             setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
-        dialog.setOnDismissListener {
-            handler.removeCallbacks(autoCloseRunnable)
-            onDismissed?.invoke()
-        }
 
         cardRoot.post {
             if (cardRoot.height > maxH) {
@@ -216,6 +218,12 @@ object PanelSheet {
         }
 
         val handle = SheetHandle(dialog, content, headerSlot, footerSlot, scroll, autoCloseMs, handler, autoCloseRunnable)
+        openHandles.add(handle)
+        dialog.setOnDismissListener {
+            handler.removeCallbacks(autoCloseRunnable)
+            openHandles.remove(handle)
+            onDismissed?.invoke()
+        }
         if (autoCloseMs > 0L) {
             handle.armAutoClose()
         }

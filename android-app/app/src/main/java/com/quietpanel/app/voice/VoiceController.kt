@@ -40,7 +40,11 @@ class VoiceController(
     private val onRingingChanged: (Boolean) -> Unit = {},
     private val onShowShopping: () -> Unit = {},
     private val onLeaving: (Int) -> Unit = {},
-    private val onLeavingCancel: () -> Unit = {}
+    private val onLeavingCancel: () -> Unit = {},
+    private val onSlideshow: (on: Boolean, minutes: Int?) -> Unit = { _, _ -> },
+    private val onBack: (screen: String) -> Unit = {},
+    private val onVoiceUiActiveChanged: (Boolean) -> Unit = {},
+    private val isAway: () -> Boolean = { false }
 ) {
     enum class State { IDLE, LISTENING, THINKING, SPEAKING, RINGING }
 
@@ -74,7 +78,13 @@ class VoiceController(
     private var localSttBroken = false
     private val useLocalStt: Boolean get() = prefs.profile == "local" && !localSttBroken && local.sttAvailable
     private val useLocalTts: Boolean get() = prefs.profile == "local" && local.ttsReady
-    private val hideCard = Runnable { if (state != State.RINGING) binding.voiceCard.visibility = View.GONE }
+    private val hideCard = Runnable {
+        if (state != State.RINGING) {
+            binding.voiceCard.visibility = View.GONE
+            notifyVoiceUiActive()
+        }
+    }
+    private var pendingAfterReply: (() -> Unit)? = null
     private val refreshMicRunnable = Runnable { updateMicButton() }
     private var pendingWake: Pair<JSONObject, ByteArray?>? = null
     private val flushWake = Runnable { sendPendingWake("no_speech", "") }
@@ -106,6 +116,11 @@ class VoiceController(
                 State.IDLE, State.SPEAKING -> VoiceHaloView.Mode.OFF
             }
         )
+        notifyVoiceUiActive()
+    }
+
+    private fun notifyVoiceUiActive() {
+        onVoiceUiActiveChanged(state != State.IDLE || binding.voiceCard.visibility == View.VISIBLE)
     }
 
     fun notice(title: String, text: String, holdMs: Long = 3500L) {
@@ -184,7 +199,7 @@ class VoiceController(
     private fun wantWake(): Boolean =
         resumed && !inCall && prefs.voiceEnabled && hasMicPermission() && VoskEngine.modelBundled(activity) &&
             (prefs.wakeWordEnabled || state == State.RINGING) &&
-            !(prefs.voiceMuteInSleep && prefs.isInSleepWindow() && state != State.RINGING) &&
+            !(prefs.voiceMuteInSleep && prefs.isInSleepWindow() && state != State.RINGING && !isAway()) &&
             state != State.LISTENING
 
     /** Keep the keyword spotter running whenever the mic is not used by the recorder. */
@@ -198,7 +213,7 @@ class VoiceController(
 
     // ---------------- 1 s tick from MainActivity ----------------
     fun tick() {
-        val sm = prefs.voiceMuteInSleep && prefs.isInSleepWindow()
+        val sm = prefs.voiceMuteInSleep && prefs.isInSleepWindow() && !isAway()
         if (sm != lastSleepMute) {
             lastSleepMute = sm
             syncWake()
@@ -485,8 +500,11 @@ class VoiceController(
             return
         }
         sendPendingWake("spoke", res.heard)
+        pendingAfterReply = null
         val actions = try { JSONArray(res.actionsJson) } catch (_: Exception) { JSONArray() }
         val localReply = runActions(actions)
+        val afterReply = pendingAfterReply
+        pendingAfterReply = null
         val reply = localReply ?: res.reply
         val secs = if (res.totalMs > 0) String.format(Locale.US, " · %.1fs", res.totalMs / 1000f) else ""
         val body = if (res.card.isNotBlank()) reply + "\n\n" + res.card else reply
@@ -531,8 +549,14 @@ class VoiceController(
             }
         }
         val hold = if (res.card.isNotBlank()) 25_000L else 9000L
-        val wantFollowUp = prefs.followUp && !res.end && res.expectFollowup
-        val next = { if (wantFollowUp && resumed && state == State.IDLE) startListening("followup") }
+        val wantFollowUp = prefs.followUp && !res.end && res.expectFollowup && afterReply == null
+        val next: () -> Unit = {
+            if (afterReply != null) {
+                afterReply.invoke()
+            } else if (wantFollowUp && resumed && state == State.IDLE) {
+                startListening("followup")
+            }
+        }
         if (localReply != null) {
             sayLocal(localReply, hold, next)
         } else if (useLocalTts) {
@@ -565,6 +589,30 @@ class VoiceController(
                 }
                 "leaving" -> onLeaving(a.optInt("lights_off_in_s", prefs.leaveDelayMin * 60))
                 "leaving_cancel" -> onLeavingCancel()
+                "slideshow" -> {
+                    val on = a.optBoolean("on", false)
+                    if (on) {
+                        val mins = if (a.has("minutes") && !a.isNull("minutes")) {
+                            val m = a.optInt("minutes", 0)
+                            if (m > 0) m else null
+                        } else null
+                        pendingAfterReply = { onSlideshow(true, mins) }
+                    } else {
+                        pendingAfterReply = null
+                        onSlideshow(false, null)
+                    }
+                }
+                "back" -> {
+                    val screen = if (a.optString("screen", "clock").trim().lowercase() == "slideshow") {
+                        "slideshow"
+                    } else {
+                        "clock"
+                    }
+                    onBack(screen)
+                    if (screen == "slideshow") {
+                        pendingAfterReply = { onSlideshow(true, null) }
+                    }
+                }
             }
         }
         tick()
@@ -751,6 +799,7 @@ class VoiceController(
         binding.voiceReply.text = reply
         binding.voiceReply.visibility = if (reply.isBlank()) View.GONE else View.VISIBLE
         binding.voiceCard.visibility = View.VISIBLE
+        notifyVoiceUiActive()
         if (hideAfterMs > 0) scheduleHide(hideAfterMs)
     }
 
@@ -763,6 +812,7 @@ class VoiceController(
         main.removeCallbacks(hideCard)
         binding.voiceRingActions.visibility = View.GONE
         binding.voiceCard.visibility = View.GONE
+        notifyVoiceUiActive()
     }
 
     fun shutdown() {

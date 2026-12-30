@@ -70,4 +70,22 @@
     <string name="lamp_off">Off</string>
     <string name="settings_hold_to_unlock">Hold 3 seconds to unlock</string>
     <string name="updated_to_version">Updated to v%1$s</string>
+    <string name="no_photos_set_up">No photos set up</string>
+    <string name="lights_off_in">Lights off in %1$s</string>
+    <string name="keep_lights_on">Keep lights on</string>
+    <string name="leave_now">Leave now</string>
+    <string name="youre_away">You\'re away</string>
+    <string name="im_back">I\'m back</string>
+    <string name="routine_title">Leaving &amp; coming back</string>
+    <string name="routine_when_leave">When I leave</string>
+    <string name="routine_when_back">When I\'m back</string>
+    <string name="routine_lamp_off">%1$s off</string>
+    <string name="routine_dark_screen">Dark screen</string>
+    <string name="routine_stay_off">Stay off</string>
+    <string name="routine_as_before">As before</string>
+    <string name="routine_set_light">Set light</string>
+    <string name="routine_screen_back">Screen when I\'m back</string>
+    <string name="routine_screen_clock">Clock</string>
+    <string name="routine_screen_slideshow">Slideshow</string>
+    <string name="polaris_not_reachable">Polaris not reachable</string>
 </resources>
