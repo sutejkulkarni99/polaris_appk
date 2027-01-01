@@ -13,6 +13,7 @@ import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -50,7 +51,9 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
         val resp = chain.proceed(finalReq)
         val isPairCall = req.url.encodedPath.endsWith("/api/panel/pair")
         if (token.isNotBlank() && isPolarisHost && !isPairCall) {
-            if (resp.code == 401 || resp.code == 403) {
+            // 403 for a lamp or a routine only means "not from here", the link of the panel is fine
+            val onlyLamps = req.url.encodedPath.startsWith("/api/panel/home/") || req.url.encodedPath == "/api/panel/routines"
+            if (resp.code == 401 || (resp.code == 403 && !onlyLamps)) {
                 prefs.needsRelink = true
             } else if (resp.isSuccessful && prefs.needsRelink) {
                 prefs.needsRelink = false
@@ -58,8 +61,23 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
         }
         resp
     }
+    /** lamps that this panel reaches itself, see LampWifi */
+    val lampWifi = LampWifi(appContext, prefs)
+    private val lampInterceptor = Interceptor { chain ->
+        val req = chain.request()
+        val path = req.url.encodedPath
+        if (path !in LAMP_PATHS && !path.startsWith("/api/panel/home/")) return@Interceptor chain.proceed(req)
+        val resp = chain.proceed(req.newBuilder().header("X-Lamps", lampWifi.header()).build())
+        resp.header("X-Lamp-List")?.let { lampWifi.learn(it) }
+        val orders = resp.header("X-Lamp-Do") ?: return@Interceptor resp
+        if (lampWifi.run(orders) || !path.startsWith("/api/panel/home/")) return@Interceptor resp
+        resp.close()
+        resp.newBuilder().code(409).message("Conflict")
+            .body("{\"ok\":false,\"error\":\"The lamp did not answer\"}".toResponseBody("application/json".toMediaType())).build()
+    }
     private val client = PolarisTls.createHttpClient(appContext).newBuilder()
         .addInterceptor(tokenInterceptor)
+        .addInterceptor(lampInterceptor)
         .build()
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val lightsExecutor = Executors.newSingleThreadExecutor()
@@ -344,7 +362,10 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
                     callback(false, parseErrorText(respText, resp.code))
                 }
             } catch (e: Exception) {
-                callback(false, e.message ?: "Smart-home update failed")
+                val b = JSONObject().put("id", device.id)
+                if (on != null) b.put("on", on)
+                if (brightness != null) b.put("brightness", brightness)
+                if (preset.isNullOrBlank() && lampWifi.direct(b)) callback(true, null) else callback(false, e.message ?: "Smart-home update failed")
             }
         }
     }
@@ -581,7 +602,8 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
                     }
                 }
             } catch (e: Exception) {
-                callback(false, e.message ?: "Request failed")
+                // Polaris away, lamps here: simple changes still work
+                if (path == "/api/panel/home/set" && lampWifi.direct(body)) callback(true, null) else callback(false, e.message ?: "Request failed")
             }
         }
     }
@@ -1884,5 +1906,10 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
         } else {
             "https://$trimmed"
         }
+    }
+
+    private companion object {
+        /** requests in which Polaris needs to know how the lamps here look */
+        val LAMP_PATHS = setOf("/api/panel/summary", "/api/panel/voice", "/api/panel/voice/text", "/api/panel/routines")
     }
 }

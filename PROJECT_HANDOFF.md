@@ -144,3 +144,9 @@
 - Settings in groups: `SettingsPages.kt` (frame) and `SettingsDialog.kt` (rows). Changes are saved when the page closes. System needs the PIN in everyday mode.
 - Tablet first: `QuickEar.kt` (sherpa-onnx, speech model on the device) and `QuickRules.kt` (the whole sentence must fit a rule, everything else goes to Polaris). `OutBox.kt` reports to `POST /api/panel/sync`.
 - Models are no longer in the app: `PackageStore.kt` loads them from `/api/panel/packages`. CI downloads only the speech engine into `app/libs` (not in git).
+
+## 4.6.0 (code 22)
+- Lamps directly over Wi-Fi: `TapoLamp.kt` (encrypted talk with one Tapo L530, KLAP version 2, plain socket) and `LampWifi.kt` (state, orders, sleep timer, login).
+- Every request to summary, voice, routines and home carries `X-Lamps` (state of the lamps, or "?" when they are not in this Wi-Fi). Polaris answers with orders in `X-Lamp-Do`, the panel carries them out. Do not remove the interceptor in `PanelRepository.kt`.
+- The Tapo login is typed on the panel. Only a derived key is kept, encrypted with the Android Keystore. It must never go into the profile backup, a log or a request.
+- Settings: new group "Lamps".

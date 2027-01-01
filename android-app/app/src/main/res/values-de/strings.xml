@@ -184,4 +184,22 @@
     <string name="set_ear_note">Einkaufsliste, Timer, Uhrzeit und Rechnen ohne Warten, vorerst nur auf Englisch. Alles andere geht immer an Polaris. Das Sprachmodell (etwa 140 MB) wird einmal über WLAN geladen.</string>
     <string name="set_ear_state">Status: %1$s</string>
     <string name="set_waiting">Wartet auf das Senden an Polaris: %1$d</string>
+    <string name="set_lamps">Lampen</string>
+    <string name="set_lamps_hint">Direkte Steuerung im WLAN der Lampen.</string>
+    <string name="lamps_here">Verbunden</string>
+    <string name="lamps_gone">Nicht in diesem WLAN</string>
+    <string name="lamps_no_login">Auf diesem Panel noch nicht eingerichtet.</string>
+    <string name="lamps_wrong">Das Tapo-Login stimmt nicht.</string>
+    <string name="lamps_connected">Verbunden: %1$s</string>
+    <string name="lamps_away">In diesem WLAN antwortet keine Lampe. Sie lassen sich nur im eigenen WLAN schalten.</string>
+    <string name="lamps_unknown">Polaris hat die Lampen noch nicht geschickt. Bitte in einer Minute noch einmal versuchen.</string>
+    <string name="lamps_nobody">Keine Lampe antwortet. Gleiches WLAN? Wandschalter an? In der Tailscale-App: Settings, Subnet routing, „Use Tailscale subnets“ aus.</string>
+    <string name="lamps_tailscale">Wenn eine Lampe nicht antwortet: in der Tailscale-App unter Settings, Subnet routing „Use Tailscale subnets“ ausschalten.</string>
+    <string name="lamps_login_title">Dein Tapo-Login, einmal nötig</string>
+    <string name="lamps_mail">E-Mail des Tapo-Kontos</string>
+    <string name="lamps_password">Tapo-Passwort</string>
+    <string name="lamps_connect">Lampen verbinden</string>
+    <string name="lamps_trying">Wird versucht…</string>
+    <string name="lamps_login_note">Das Login wird nicht gespeichert und nicht an Polaris geschickt. Nur ein daraus gebildeter Schlüssel bleibt verschlüsselt auf diesem Gerät.</string>
+    <string name="lamps_forget">Login vergessen</string>
 </resources>

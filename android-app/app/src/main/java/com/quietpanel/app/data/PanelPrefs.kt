@@ -143,6 +143,14 @@ class PanelPrefs(context: Context) {
         get() = prefs.getString("avatar_size", "m") ?: "m"
         set(v) = prefs.edit().putString("avatar_size", v).apply()
 
+    /** lamps in the Wi-Fi of this panel: list from Polaris, and the encrypted key made from the Tapo login (stays on this device) */
+    var lampListJson: String
+        get() = prefs.getString("lamp_list", "") ?: ""
+        set(v) = prefs.edit().putString("lamp_list", v).apply()
+    var lampLogin: String
+        get() = prefs.getString("lamp_login", "") ?: ""
+        set(v) = prefs.edit().putString("lamp_login", v).apply()
+
     /** who understands simple sentences: auto, device or server */
     var ear: String
         get() = prefs.getString("ear", "auto") ?: "auto"

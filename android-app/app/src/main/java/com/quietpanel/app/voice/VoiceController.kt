@@ -450,6 +450,7 @@ class VoiceController(
             else -> "tap"
         }
         if (!followUp) { talkLevel = 0; talkMax = 0 }
+        repository.lampWifi.prepare()
         updateState(State.LISTENING)
         val attribution = when {
             followUp -> "Follow-up"

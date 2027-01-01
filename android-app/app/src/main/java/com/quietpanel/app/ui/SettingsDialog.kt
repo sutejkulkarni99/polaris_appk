@@ -743,6 +743,37 @@ class SettingsDialog(
             }
         }
 
+        // ---- Lamps ----
+        val lampWifi = repository.lampWifi
+        val pLamps = pages.add("lamps", words(R.string.set_lamps), R.drawable.ic_bulb, words(R.string.set_lamps_hint)) { words(if (!lampWifi.hasLogin) R.string.set_off else if (lampWifi.isHere) R.string.lamps_here else R.string.lamps_gone) }
+        val lamps1 = pages.card(pLamps)
+        val lampStatus = TextView(context).apply { text = lampWifi.status(); textSize = 13f; setTextColor(col(R.color.fg_soft)) }
+        lamps1.addView(lampStatus)
+        lamps1.addView(note(words(R.string.lamps_tailscale)))
+        val lamps2 = pages.card(pLamps)
+        lamps2.addView(note(words(R.string.lamps_login_title)).apply { setPadding(0, 0, 0, dp(6)) })
+        val lampMail = input("", words(R.string.lamps_mail), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
+        val lampPass = input("", words(R.string.lamps_password), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        listOf(lampMail, lampPass).forEach { lamps2.addView(it, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(42)).apply { bottomMargin = dp(8) }) }
+        val lampResult = note("")
+        lamps2.addView(PanelSheet.pill(context, words(R.string.lamps_connect), active = true) {
+            if (lampMail.text.isBlank() || lampPass.text.isEmpty()) return@pill
+            lampResult.text = words(R.string.lamps_trying)
+            lampWifi.login(lampMail.text.toString(), lampPass.text.toString()) { ok, msg ->
+                mainHandler.post {
+                    lampResult.setTextColor(col(if (ok) R.color.emerald else R.color.danger_text))
+                    lampResult.text = msg
+                    lampStatus.text = lampWifi.status()
+                    if (ok) { lampMail.setText(""); lampPass.setText("") }
+                }
+            }
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(40)))
+        lamps2.addView(lampResult)
+        lamps2.addView(note(words(R.string.lamps_login_note)))
+        if (lampWifi.hasLogin) lamps2.addView(PanelSheet.pill(context, words(R.string.lamps_forget), active = false) {
+            lampWifi.forget(); lampStatus.text = lampWifi.status()
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(40)).apply { topMargin = dp(10) })
+
         // ---- Bus and train ----
         val pBus = pages.add("bus", words(R.string.set_bus), R.drawable.ic_train, words(R.string.set_bus_hint)) { "$tStart – $tEnd h" }
         val bus1 = pages.card(pBus)

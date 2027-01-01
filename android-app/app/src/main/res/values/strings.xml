@@ -184,4 +184,22 @@
     <string name="set_ear_note">Shopping list, timers, time and sums without waiting. Everything else always goes to Polaris. The speech model (about 140 MB) is loaded once over Wi-Fi.</string>
     <string name="set_ear_state">Status: %1$s</string>
     <string name="set_waiting">Waiting to be sent to Polaris: %1$d</string>
+    <string name="set_lamps">Lamps</string>
+    <string name="set_lamps_hint">Direct control in the Wi-Fi of the lamps.</string>
+    <string name="lamps_here">Connected</string>
+    <string name="lamps_gone">Not in this Wi-Fi</string>
+    <string name="lamps_no_login">Not set up on this panel yet.</string>
+    <string name="lamps_wrong">The Tapo login is not right.</string>
+    <string name="lamps_connected">Connected: %1$s</string>
+    <string name="lamps_away">No lamp answers in this Wi-Fi. They can only be switched in their own Wi-Fi.</string>
+    <string name="lamps_unknown">Polaris has not sent the lamps yet. Please try again in a minute.</string>
+    <string name="lamps_nobody">No lamp answers. Same Wi-Fi? Power on at the wall switch? In the Tailscale app: Settings, Subnet routing, “Use Tailscale subnets” off.</string>
+    <string name="lamps_tailscale">If a lamp does not answer: in the Tailscale app, Settings, Subnet routing, switch “Use Tailscale subnets” off.</string>
+    <string name="lamps_login_title">Your Tapo login, needed once</string>
+    <string name="lamps_mail">E-mail of the Tapo account</string>
+    <string name="lamps_password">Tapo password</string>
+    <string name="lamps_connect">Connect the lamps</string>
+    <string name="lamps_trying">Trying…</string>
+    <string name="lamps_login_note">The login is not saved and not sent to Polaris. Only a key made from it stays on this device, encrypted.</string>
+    <string name="lamps_forget">Forget the login</string>
 </resources>
