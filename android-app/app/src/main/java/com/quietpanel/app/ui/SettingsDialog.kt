@@ -13,14 +13,12 @@ import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.widget.EditText
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
-import androidx.core.widget.ImageViewCompat
 import com.quietpanel.app.R
 import com.quietpanel.app.data.LightColorPreset
 import com.quietpanel.app.data.LightWhitePreset
@@ -39,6 +37,7 @@ class SettingsDialog(
     private val repository: PanelRepository,
     private val wakeStatus: String = "",
     private val voiceStatus: String = "",
+    private val earStatus: String = "",
     private val onRunSetup: () -> Unit = {},
     private val latestVersion: String = "",
     private val latestCode: Int = 0,
@@ -59,62 +58,54 @@ class SettingsDialog(
 
     fun show() {
         activeSheet?.dismiss()
-        var saved = false
         var routineClosed = false
+        var store: () -> Boolean = { false }
+        var next: (() -> Unit)? = null
+        val dm = context.resources.displayMetrics
+        val wide = dm.widthPixels / dm.density >= 720f
         lateinit var sheet: PanelSheet.SheetHandle
         sheet = PanelSheet.create(
             context = context,
+            maxWidthDp = if (wide) 960 else 520,
+            sideWidthDp = if (wide) 250 else 0,
             onDismissed = {
+                // every change is kept, however the page is closed
+                val changed = try { store() } catch (_: Exception) { false }
                 routineClosed = true
                 mainHandler.removeCallbacksAndMessages(null)
                 voiceLabSection?.cancel()
                 voiceLabSection = null
                 activeSheet = null
-                if (!saved) onDismissed()
+                if (changed) onSaved() else onDismissed()
+                next?.invoke()
             }
         )
         activeSheet = sheet
+        fun leaveTo(go: () -> Unit) { next = go; sheet.dismiss() }
 
-        val verText = if (repository.appVersion.isNotBlank()) "v${repository.appVersion}" else "Panel"
-        sheet.setHeader(
-            PanelSheet.header(
-                context = context,
-                title = context.getString(R.string.title_settings),
-                subtitle = "${prefs.deviceId} · $verText",
-                onClose = { sheet.dismiss() }
-            )
+        val verText = if (repository.appVersion.isNotBlank()) repository.appVersion else "?"
+        val pages = SettingsPages(
+            context, sheet, wide,
+            title = context.getString(R.string.title_settings),
+            subtitle = context.getString(R.string.set_auto_saved),
+            onLocked = { go -> PinPadDialog(context, prefs, onUnlocked = go).show() }
         )
 
         if (repository.isUpdateAvailable(latestVersion, latestCode)) {
-            sheet.container.addView(
-                PanelSheet.pill(context, "⬇ Install update v$latestVersion ›", active = true) {
-                    saved = true
-                    sheet.dismiss()
-                    onInstallUpdate()
-                }.apply {
+            pages.addTop(
+                PanelSheet.pill(context, context.getString(R.string.set_update, latestVersion), active = true) { leaveTo(onInstallUpdate) }.apply {
                     typeface = Typeface.DEFAULT_BOLD
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        dp(38)
-                    ).apply {
-                        bottomMargin = dp(10)
-                    }
+                    layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(40)).apply { bottomMargin = dp(10) }
                 }
             )
         }
 
-        fun bentoCard(): LinearLayout = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundResource(R.drawable.bg_tile)
-            setPadding(dp(12), dp(12), dp(12), dp(12))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = dp(10)
-            }
+        fun note(text: String): TextView = TextView(context).apply {
+            this.text = text
+            textSize = 11.5f
+            setTextColor(col(R.color.fg_muted))
+            setPadding(0, dp(4), 0, 0)
         }
-
         fun sw(label: String, checked: Boolean): SwitchCompat = SwitchCompat(context).apply {
             text = label
             isChecked = checked
@@ -211,216 +202,178 @@ class SettingsDialog(
             return wrap
         }
 
-        // ---- 0. Account ----
-        sheet.container.addView(PanelSheet.sectionTitle(context, context.getString(R.string.account_section), topDp = 4))
-        val secAccount = bentoCard()
-        if (prefs.needsRelink && prefs.panelToken.isNotBlank()) {
-            secAccount.addView(TextView(context).apply {
-                text = "● ${context.getString(R.string.link_needs_relink)}"
-                textSize = 11.5f
-                typeface = Typeface.MONOSPACE
-                setTextColor(col(R.color.danger_text))
-                setBackgroundResource(R.drawable.bg_badge_err)
-                setPadding(dp(10), dp(5), dp(10), dp(5))
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(8) }
-            })
-        }
-        if (prefs.panelToken.isBlank()) {
-            secAccount.addView(PanelSheet.pill(context, context.getString(R.string.account_not_linked), active = true) {
-                saved = true
-                sheet.dismiss()
-                onLinkDevice()
-            }.apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    dp(38)
-                )
-            })
-        } else {
-            val acctObj = try {
-                if (prefs.accountUserJson.isNotBlank()) JSONObject(prefs.accountUserJson) else null
-            } catch (_: Exception) { null }
-            val acctName = acctObj?.optString("name", "")?.ifBlank { acctObj.optString("id", "User") } ?: "User"
-            val acctRole = acctObj?.optString("role", "")?.ifBlank { "member" } ?: "member"
-            val acctRow = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            acctRow.addView(TextView(context).apply {
-                text = context.getString(R.string.account_signed_in, acctName, acctRole)
-                textSize = 13f
-                setTextColor(col(R.color.fg_primary))
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginEnd = dp(8)
-                }
-            })
-            acctRow.addView(PanelSheet.pill(context, context.getString(R.string.account_relink), active = false) {
-                saved = true
-                sheet.dismiss()
-                onLinkDevice()
-            }.apply {
-                setPadding(dp(14), 0, dp(14), 0)
-            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(36)))
-            secAccount.addView(acctRow)
-
-            secAccount.addView(TextView(context).apply {
-                text = context.getString(R.string.shop_phone_note)
-                textSize = 11.5f
-                setTextColor(col(R.color.fg_muted))
-                setPadding(0, dp(6), 0, 0)
-            })
-
-            secAccount.addView(PanelSheet.pill(context, context.getString(R.string.shop_my_shops), active = false) {
-                saved = true
-                sheet.dismiss()
-                onOpenMyShops()
-            }.apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    dp(36)
-                ).apply { topMargin = dp(8) }
-            })
-        }
-        sheet.container.addView(secAccount)
-
-        // ---- 1. Display & Theme (OLED / LCD, Clock Style, Accent Theme) ----
-        var selectedDisplayMode = prefs.displayMode
-        var selectedClockStyle = prefs.clockStyle
-        var selectedAccentTheme = prefs.accentTheme
-        var selectedPinnedAction = prefs.pinnedActionId
-        val detected = DisplayProfileManager.detectPanel(context)
-        val autoLabel = "Auto · ${detected.type.name}"
-
-        sheet.container.addView(PanelSheet.sectionTitle(context, context.getString(R.string.section_display), topDp = 4))
-        val secTheme = bentoCard()
-        secTheme.addView(segmentedRow(
-            title = "Panel Type (${detected.reason})",
-            options = listOf(autoLabel to "auto", "OLED" to "oled", "LCD" to "lcd"),
-            initial = selectedDisplayMode
-        ) { selectedDisplayMode = it })
-        val swAntiRetention = sw("LCD anti-retention sweep on sleep/wake", prefs.antiRetentionEnabled)
-        secTheme.addView(swAntiRetention)
-        secTheme.addView(segmentedRow(
-            title = "Clock Style",
-            options = listOf("Swiss" to "swiss", "Mono" to "mono", "Hairline" to "hairline"),
-            initial = selectedClockStyle
-        ) { selectedClockStyle = it })
-        secTheme.addView(segmentedRow(
-            title = "Accent Theme",
-            options = listOf("Brass" to "brass", "Ice" to "ice", "Emerald" to "emerald", "Paper" to "paper"),
-            initial = selectedAccentTheme
-        ) { selectedAccentTheme = it })
-        if (actions.isNotEmpty()) {
-            val pinOpts = mutableListOf("None" to "")
-            actions.take(3).forEach { a -> pinOpts.add(a.name.take(10) to a.id) }
-            secTheme.addView(segmentedRow(
-                title = "Pinned Quick Deck Action",
-                options = pinOpts,
-                initial = if (pinOpts.any { it.second == selectedPinnedAction }) selectedPinnedAction else ""
-            ) { selectedPinnedAction = it })
-        }
-        sheet.container.addView(secTheme)
-
-        // ---- 2. Display & Cycling ----
-        var clockHoldSec = prefs.clockDurSec
-        var weatherHoldSec = prefs.wxDurSec
-        var sleepStart = prefs.sleepStartMin
-        var sleepEnd = prefs.sleepEndMin
-        fun hm(m: Int) = String.format(Locale.US, "%02d:%02d", m / 60, m % 60)
-        sheet.container.addView(PanelSheet.sectionTitle(context, "Display & Cycling", topDp = 4))
-        val secDisplay = bentoCard()
-        secDisplay.addView(stepperRow({ "Clock hold: ${clockHoldSec}s" }) { dir ->
-            val delta = if (dir > 0) (if (clockHoldSec < 30) 5 else 15) else (if (clockHoldSec <= 30) -5 else -15)
-            clockHoldSec = (clockHoldSec + delta).coerceIn(5, 300)
-        })
-        secDisplay.addView(stepperRow({ "Weather hold: ${weatherHoldSec}s" }) { dir ->
-            val delta = if (dir > 0) (if (weatherHoldSec < 30) 5 else 15) else (if (weatherHoldSec <= 30) -5 else -15)
-            weatherHoldSec = (weatherHoldSec + delta).coerceIn(5, 180)
-        })
-        val swShowSec = sw("Show seconds", prefs.showSeconds)
-        val swNightLock = sw("Night clock lock: clock screen during deep sleep", prefs.nightLockClock)
-        val swNightBlackout = sw("Night blackout: black screen during deep sleep", prefs.nightBlackout)
-        val swSensorDim = sw("Sensor auto-dim: auto brightness", prefs.sensorDimEnabled)
-        listOf(swShowSec, swNightLock, swNightBlackout, swSensorDim).forEach { secDisplay.addView(it) }
-        secDisplay.addView(stepperRow({
-            "Deep sleep starts: ${hm(sleepStart)}" + if (sleepStart == sleepEnd) " (off)" else ""
-        }) { dir ->
-            sleepStart = (sleepStart + dir * 30 + 1440) % 1440
-        })
-        secDisplay.addView(stepperRow({ "Deep sleep ends: ${hm(sleepEnd)}" }) { dir ->
-            sleepEnd = (sleepEnd + dir * 30 + 1440) % 1440
-        })
-        sheet.container.addView(secDisplay)
-
-        // ---- 2. Voice & Language ----
-        var selectedLang = prefs.language
-        var selectedSensitivity = prefs.wakeSensitivity
-        sheet.container.addView(PanelSheet.sectionTitle(context, "Voice & Language", topDp = 4))
-        val secVoice = bentoCard()
-        secVoice.addView(segmentedRow(
-            title = "Language",
-            options = listOf("English" to "en", "Deutsch" to "de"),
-            initial = selectedLang
-        ) { selectedLang = it })
-        secVoice.addView(segmentedRow(
-            title = "Wake sensitivity",
-            options = listOf("Strict" to "low", "Normal" to "normal", "High" to "high"),
-            initial = selectedSensitivity
-        ) { selectedSensitivity = it })
-        var selectedAvatar = prefs.avatar
-        secVoice.addView(AvatarPicker.row(context, selectedAvatar) { selectedAvatar = it })
-        val swVoice = sw("Voice assistant (microphone on)", prefs.voiceEnabled)
-        val swWakeWord = sw("Listen for wake word: Hey Polaris" + if (wakeStatus.isNotBlank()) " ($wakeStatus)" else "", prefs.wakeWordEnabled)
-        val swVoiceSleep = sw("Wake word off during deep sleep", prefs.voiceMuteInSleep)
-        val swTts = sw("Speak replies: TTS" + if (voiceStatus.isNotBlank()) " ($voiceStatus)" else "", prefs.speakReplies)
-        val swBrief = sw("Morning briefing on wake", prefs.morningBriefing)
-        val swFollow = sw("Follow-up listening after replies", prefs.followUp)
-        val swShareAudio = sw("Share wake audio clips for diagnostics", prefs.shareWakeAudio)
-        fun syncVoiceEnabled() {
-            listOf(swWakeWord, swVoiceSleep, swBrief, swFollow, swShareAudio).forEach { it.isEnabled = swVoice.isChecked }
-        }
-        syncVoiceEnabled()
-        swVoice.setOnCheckedChangeListener { _, _ -> syncVoiceEnabled() }
-        listOf(swVoice, swWakeWord, swVoiceSleep, swTts, swBrief, swFollow, swShareAudio).forEach { secVoice.addView(it) }
-
-        var leaveDelay = prefs.leaveDelayMin
-        secVoice.addView(TextView(context).apply {
-            text = "Leaving checklist"
-            textSize = 12f
-            setTextColor(col(R.color.fg_muted))
-            setPadding(0, dp(10), 0, dp(6))
-        })
-        val editLeaveChecklist = EditText(context).apply {
-            setText(prefs.leaveChecklist)
-            hint = "Wallet, phone, keys"
+        fun input(value: String, hintText: String, type: Int): EditText = EditText(context).apply {
+            setText(value)
+            hint = hintText
             textSize = 13f
             setSingleLine(true)
-            inputType = InputType.TYPE_CLASS_TEXT
+            inputType = type
             setTextColor(col(R.color.fg_primary))
             setHintTextColor(col(R.color.fg_muted))
             setBackgroundResource(R.drawable.bg_dialog_input)
             setPadding(dp(10), 0, dp(10), 0)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(40)
-            ).apply {
-                bottomMargin = dp(4)
-            }
         }
-        secVoice.addView(editLeaveChecklist)
-        secVoice.addView(stepperRow({ "Lights off after: $leaveDelay min" }) { dir ->
-            leaveDelay = (leaveDelay + dir).coerceIn(1, 60)
+        fun hm(m: Int) = String.format(Locale.US, "%02d:%02d", m / 60, m % 60)
+        fun words(id: Int, vararg a: Any): String = context.getString(id, *a)
+
+        // the values while the page is open
+        var selectedDisplayMode = prefs.displayMode
+        var selectedClockStyle = prefs.clockStyle
+        var selectedAccentTheme = prefs.accentTheme
+        var selectedPinnedAction = prefs.pinnedActionId
+        var clockHoldSec = prefs.clockDurSec
+        var weatherHoldSec = prefs.wxDurSec
+        var sleepStart = prefs.sleepStartMin
+        var sleepEnd = prefs.sleepEndMin
+        var selectedLang = prefs.language
+        var selectedSensitivity = prefs.wakeSensitivity
+        var selectedPause = when {
+            prefs.listenPauseMs <= 900 -> 800
+            prefs.listenPauseMs >= 1600 -> 1800
+            else -> 1200
+        }
+        var selectedEar = prefs.ear
+        var selectedAvatar = prefs.avatar
+        var selectedSize = prefs.avatarSize
+        var leaveDelay = prefs.leaveDelayMin
+        var tStart = prefs.transitStartHour
+        var tEnd = prefs.transitEndHour
+        var selectedPace = prefs.walkPace
+        var modeChanged = false
+
+        val swVoice = sw(words(R.string.set_sw_voice), prefs.voiceEnabled)
+        val swWakeWord = sw(words(R.string.set_sw_wake), prefs.wakeWordEnabled)
+        val swFollow = sw(words(R.string.set_followup), prefs.followUp)
+        val swTts = sw(words(R.string.set_speak), prefs.speakReplies)
+        val swBrief = sw(words(R.string.set_briefing), prefs.morningBriefing)
+        val swVisits = sw(words(R.string.set_visits), prefs.avatarVisits)
+        val swShowSec = sw(words(R.string.set_seconds), prefs.showSeconds)
+        val swAntiRetention = sw(words(R.string.set_burn_in), prefs.antiRetentionEnabled)
+        val swNightLock = sw(words(R.string.set_night_clock), prefs.nightLockClock)
+        val swNightBlackout = sw(words(R.string.set_night_black), prefs.nightBlackout)
+        val swVoiceSleep = sw(words(R.string.set_night_wake), prefs.voiceMuteInSleep)
+        val swSensorDim = sw(words(R.string.set_auto_dim), prefs.sensorDimEnabled)
+        val swBoot = sw(words(R.string.set_boot), prefs.autoStartOnBoot)
+        val swTelemetry = sw(words(R.string.set_telemetry), prefs.telemetryEnabled)
+        val swShareAudio = sw(words(R.string.set_share_audio), prefs.shareWakeAudio)
+        val swOpenMeteo = sw(words(R.string.set_meteo), prefs.fallbackOpenMeteo)
+        val onOff = { b: Boolean -> words(if (b) R.string.set_on else R.string.set_off) }
+
+        // ---- Voice ----
+        val pVoice = pages.add("voice", words(R.string.set_voice), R.drawable.ic_mic, words(R.string.set_voice_hint)) { onOff(swVoice.isChecked) }
+        val voice1 = pages.card(pVoice)
+        voice1.addView(swVoice)
+        voice1.addView(swWakeWord)
+        if (prefs.isDev && wakeStatus.isNotBlank()) voice1.addView(note(wakeStatus))
+        voice1.addView(segmentedRow(
+            title = words(R.string.set_wakes),
+            options = listOf(words(R.string.set_strict) to "low", words(R.string.set_normal) to "normal", words(R.string.set_easy) to "high"),
+            initial = selectedSensitivity
+        ) { selectedSensitivity = it })
+        val voice2 = pages.card(pVoice)
+        voice2.addView(segmentedRow(
+            title = words(R.string.listen_pause_title),
+            options = listOf(words(R.string.listen_pause_short) to 800, words(R.string.listen_pause_normal) to 1200, words(R.string.listen_pause_long) to 1800),
+            initial = selectedPause
+        ) { selectedPause = it })
+        voice2.addView(swFollow)
+        voice2.addView(swTts)
+        if (prefs.isDev && voiceStatus.isNotBlank()) voice2.addView(note(voiceStatus))
+        val voiceEar = pages.card(pVoice)
+        voiceEar.addView(segmentedRow(
+            title = words(R.string.set_ear),
+            options = listOf(words(R.string.set_ear_auto) to "auto", words(R.string.set_ear_device) to "device", words(R.string.set_ear_server) to "server"),
+            initial = selectedEar
+        ) { selectedEar = it })
+        voiceEar.addView(note(words(R.string.set_ear_note)))
+        if (earStatus.isNotBlank()) voiceEar.addView(note(words(R.string.set_ear_state, earStatus)))
+        val voice3 = pages.card(pVoice)
+        voice3.addView(segmentedRow(
+            title = words(R.string.set_language),
+            options = listOf("English" to "en", "Deutsch" to "de"),
+            initial = selectedLang
+        ) { selectedLang = it })
+        voice3.addView(swBrief)
+        fun syncVoiceEnabled() { listOf(swWakeWord, swVoiceSleep, swBrief, swFollow, swShareAudio).forEach { it.isEnabled = swVoice.isChecked } }
+        syncVoiceEnabled()
+        swVoice.setOnCheckedChangeListener { _, _ -> syncVoiceEnabled() }
+
+        // ---- Figure ----
+        val sizes = listOf(words(R.string.set_size_s) to "s", words(R.string.set_size_m) to "m", words(R.string.set_size_l) to "l", words(R.string.set_size_xl) to "xl")
+        val pFigure = pages.add("figure", words(R.string.set_figure), R.drawable.ic_face, words(R.string.set_figure_hint)) {
+            val k = AvatarArt.Kind.of(selectedAvatar)
+            if (k == null) words(R.string.set_off) else k.label + " · " + (sizes.firstOrNull { it.second == selectedSize }?.first ?: "")
+        }
+        val preview = SizePreview(context)
+        fun syncPreview() = preview.set(AvatarArt.Kind.of(selectedAvatar), CornerWalk.sizeOf(selectedSize))
+        pages.card(pFigure).addView(AvatarPicker.row(context, selectedAvatar) { selectedAvatar = it; syncPreview() })
+        val figure2 = pages.card(pFigure)
+        figure2.addView(segmentedRow(title = words(R.string.set_size), options = sizes, initial = selectedSize) { selectedSize = it; syncPreview() })
+        figure2.addView(preview, LinearLayout.LayoutParams(dp(192), dp(120)).apply { topMargin = dp(8); gravity = Gravity.CENTER_HORIZONTAL })
+        syncPreview()
+        val figure3 = pages.card(pFigure)
+        figure3.addView(swVisits)
+        figure3.addView(note(words(R.string.set_visits_note)))
+
+        // ---- Screen ----
+        val detected = DisplayProfileManager.detectPanel(context)
+        val styles = listOf("Swiss" to "swiss", "Mono" to "mono", "Hairline" to "hairline")
+        val colours = listOf("Brass" to "brass", "Ice" to "ice", "Emerald" to "emerald", "Paper" to "paper")
+        val pScreen = pages.add("screen", words(R.string.set_screen), R.drawable.ic_screen, words(R.string.set_screen_hint)) {
+            listOfNotNull(styles.firstOrNull { it.second == selectedClockStyle }?.first, colours.firstOrNull { it.second == selectedAccentTheme }?.first).joinToString(" · ")
+        }
+        val screen1 = pages.card(pScreen)
+        screen1.addView(segmentedRow(title = words(R.string.set_clock_style), options = styles, initial = selectedClockStyle) { selectedClockStyle = it })
+        screen1.addView(segmentedRow(title = words(R.string.set_colour), options = colours, initial = selectedAccentTheme) { selectedAccentTheme = it })
+        screen1.addView(swShowSec)
+        val screen2 = pages.card(pScreen)
+        screen2.addView(stepperRow({ words(R.string.set_clock_for, clockHoldSec) }) { dir ->
+            val delta = if (dir > 0) (if (clockHoldSec < 30) 5 else 15) else (if (clockHoldSec <= 30) -5 else -15)
+            clockHoldSec = (clockHoldSec + delta).coerceIn(5, 300)
         })
+        screen2.addView(stepperRow({ words(R.string.set_weather_for, weatherHoldSec) }) { dir ->
+            val delta = if (dir > 0) (if (weatherHoldSec < 30) 5 else 15) else (if (weatherHoldSec <= 30) -5 else -15)
+            weatherHoldSec = (weatherHoldSec + delta).coerceIn(5, 180)
+        })
+        if (actions.isNotEmpty()) {
+            val pinOpts = mutableListOf(words(R.string.set_none) to "")
+            actions.take(3).forEach { a -> pinOpts.add(a.name.take(10) to a.id) }
+            screen2.addView(segmentedRow(
+                title = words(R.string.set_pinned),
+                options = pinOpts,
+                initial = if (pinOpts.any { it.second == selectedPinnedAction }) selectedPinnedAction else ""
+            ) { selectedPinnedAction = it })
+        }
+        val screen3 = pages.card(pScreen)
+        screen3.addView(segmentedRow(
+            title = words(R.string.set_panel_type),
+            options = listOf(words(R.string.set_auto_type, detected.type.name) to "auto", "OLED" to "oled", "LCD" to "lcd"),
+            initial = selectedDisplayMode
+        ) { selectedDisplayMode = it })
+        screen3.addView(swAntiRetention)
 
-        sheet.container.addView(secVoice)
+        // ---- Night ----
+        val pNight = pages.add("night", words(R.string.set_night), R.drawable.ic_moon, words(R.string.set_night_hint)) {
+            if (sleepStart == sleepEnd) words(R.string.set_off) else hm(sleepStart) + " – " + hm(sleepEnd)
+        }
+        val night1 = pages.card(pNight)
+        night1.addView(stepperRow({ if (sleepStart == sleepEnd) words(R.string.set_night_off) else words(R.string.set_night_from, hm(sleepStart)) }) { dir ->
+            sleepStart = (sleepStart + dir * 30 + 1440) % 1440
+        })
+        night1.addView(stepperRow({ words(R.string.set_night_to, hm(sleepEnd)) }) { dir ->
+            sleepEnd = (sleepEnd + dir * 30 + 1440) % 1440
+        })
+        val night2 = pages.card(pNight)
+        listOf(swNightLock, swNightBlackout, swVoiceSleep, swSensorDim).forEach { night2.addView(it) }
 
-        // ---- Leaving & coming back (v4.3.0) ----
-        sheet.container.addView(PanelSheet.sectionTitle(context, context.getString(R.string.routine_title), topDp = 4))
-        val secRoutines = bentoCard()
-        sheet.container.addView(secRoutines)
+        // ---- Leaving and back ----
+        val pHome = pages.add("home", words(R.string.set_home), R.drawable.ic_home, words(R.string.set_home_hint)) { words(R.string.set_lights_off, leaveDelay) }
+        val home1 = pages.card(pHome)
+        home1.addView(note(words(R.string.set_remind)).apply { setPadding(0, 0, 0, dp(6)) })
+        val editLeaveChecklist = input(prefs.leaveChecklist, words(R.string.set_remind_hint), InputType.TYPE_CLASS_TEXT)
+        home1.addView(editLeaveChecklist, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(40)).apply { bottomMargin = dp(4) })
+        home1.addView(stepperRow({ words(R.string.set_lights_off, leaveDelay) }) { dir -> leaveDelay = (leaveDelay + dir).coerceIn(1, 60) })
+        val secRoutines = pages.card(pHome)
 
         var routinesLoaded = false
         var routinesAllowed = false
@@ -790,325 +743,244 @@ class SettingsDialog(
             }
         }
 
-        if (prefs.isDev) {
-            voiceLabSection = VoiceLabSection(context, repository) { msg ->
-                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-            }.also { it.build(sheet.container) }
-        }
-
-        // ---- 3. Commute & Transit ----
-        var tStart = prefs.transitStartHour
-        var tEnd = prefs.transitEndHour
-        var selectedPace = prefs.walkPace
-        sheet.container.addView(PanelSheet.sectionTitle(context, "Commute & Transit", topDp = 4))
-        val secCommute = bentoCard()
-        secCommute.addView(stepperRow({ "Transit window start: $tStart:00" }) { dir ->
-            tStart = (tStart + dir).coerceIn(0, 24)
-        })
-        secCommute.addView(stepperRow({ "Transit window end: $tEnd:00" }) { dir ->
-            tEnd = (tEnd + dir).coerceIn(0, 24)
-        })
-        secCommute.addView(segmentedRow(
-            title = "Walking pace",
-            options = listOf("Relaxed" to "relaxed", "Normal" to "normal", "Brisk" to "brisk"),
+        // ---- Bus and train ----
+        val pBus = pages.add("bus", words(R.string.set_bus), R.drawable.ic_train, words(R.string.set_bus_hint)) { "$tStart – $tEnd h" }
+        val bus1 = pages.card(pBus)
+        bus1.addView(stepperRow({ words(R.string.set_bus_from, tStart) }) { dir -> tStart = (tStart + dir).coerceIn(0, 24) })
+        bus1.addView(stepperRow({ words(R.string.set_bus_to, tEnd) }) { dir -> tEnd = (tEnd + dir).coerceIn(0, 24) })
+        bus1.addView(segmentedRow(
+            title = words(R.string.set_pace),
+            options = listOf(words(R.string.set_relaxed) to "relaxed", words(R.string.set_normal) to "normal", words(R.string.set_brisk) to "brisk"),
             initial = selectedPace
         ) { selectedPace = it })
 
-        val setupBtn = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setBackgroundResource(R.drawable.bg_pill)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(36)
-            ).apply {
-                topMargin = dp(8)
-            }
-            setOnClickListener { v ->
-                v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                saved = true
-                sheet.dismiss()
-                onRunSetup()
-            }
+        // ---- Account and shops ----
+        val pAccount = pages.add("account", words(R.string.set_account), R.drawable.ic_user, words(R.string.set_account_hint)) {
+            try { JSONObject(prefs.accountUserJson).optString("name", "") } catch (_: Exception) { "" }
         }
-        setupBtn.addView(ImageView(context).apply {
-            setImageResource(R.drawable.ic_expand)
-            ImageViewCompat.setImageTintList(this, ColorStateList.valueOf(col(R.color.accent)))
-            layoutParams = LinearLayout.LayoutParams(dp(15), dp(15)).apply { marginEnd = dp(8) }
-        })
-        setupBtn.addView(TextView(context).apply {
-            text = "Run Setup Wizard ›"
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(col(R.color.accent))
-        })
-        secCommute.addView(setupBtn)
-        sheet.container.addView(secCommute)
+        val secAccount = pages.card(pAccount)
+        if (prefs.needsRelink && prefs.panelToken.isNotBlank()) {
+            secAccount.addView(TextView(context).apply {
+                text = "● ${context.getString(R.string.link_needs_relink)}"
+                textSize = 11.5f
+                typeface = Typeface.MONOSPACE
+                setTextColor(col(R.color.danger_text))
+                setBackgroundResource(R.drawable.bg_badge_err)
+                setPadding(dp(10), dp(5), dp(10), dp(5))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8) }
+            })
+        }
+        if (prefs.panelToken.isBlank()) {
+            secAccount.addView(PanelSheet.pill(context, context.getString(R.string.account_not_linked), active = true) {
+                leaveTo(onLinkDevice)
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(38)
+                )
+            })
+        } else {
+            val acctObj = try {
+                if (prefs.accountUserJson.isNotBlank()) JSONObject(prefs.accountUserJson) else null
+            } catch (_: Exception) { null }
+            val acctName = acctObj?.optString("name", "")?.ifBlank { acctObj.optString("id", "User") } ?: "User"
+            val acctRole = acctObj?.optString("role", "")?.ifBlank { "member" } ?: "member"
+            val acctRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            acctRow.addView(TextView(context).apply {
+                text = context.getString(R.string.account_signed_in, acctName, acctRole)
+                textSize = 13f
+                setTextColor(col(R.color.fg_primary))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(8)
+                }
+            })
+            acctRow.addView(PanelSheet.pill(context, context.getString(R.string.account_relink), active = false) {
+                leaveTo(onLinkDevice)
+            }.apply {
+                setPadding(dp(14), 0, dp(14), 0)
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(36)))
+            secAccount.addView(acctRow)
 
-        // ---- 4. Server & Connection ----
-        sheet.container.addView(PanelSheet.sectionTitle(context, "Server & Connection", topDp = 4))
-        val secServer = bentoCard()
-        secServer.addView(TextView(context).apply {
-            text = "Polaris URL"
-            textSize = 12f
-            setTextColor(col(R.color.fg_muted))
-            setPadding(0, 0, 0, dp(6))
-        })
-        val urlRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            secAccount.addView(TextView(context).apply {
+                text = context.getString(R.string.shop_phone_note)
+                textSize = 11.5f
+                setTextColor(col(R.color.fg_muted))
+                setPadding(0, dp(6), 0, 0)
+            })
+
+            secAccount.addView(PanelSheet.pill(context, context.getString(R.string.shop_my_shops), active = false) {
+                leaveTo(onOpenMyShops)
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(36)
+                ).apply { topMargin = dp(8) }
+            })
         }
-        val editUrl = EditText(context).apply {
-            setText(prefs.serverUrl)
-            hint = "https://polaris.tailnet.ts.net"
-            textSize = 13f
-            typeface = Typeface.MONOSPACE
-            setSingleLine(true)
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            setTextColor(col(R.color.fg_primary))
-            setHintTextColor(col(R.color.fg_muted))
-            setBackgroundResource(R.drawable.bg_dialog_input)
-            setPadding(dp(10), 0, dp(10), 0)
-        }
-        val testResultTv = TextView(context).apply {
-            textSize = 11.5f
-            typeface = Typeface.MONOSPACE
-            visibility = View.GONE
-            setPadding(0, dp(6), 0, 0)
-        }
-        val btnTest = PanelSheet.pill(context, "Test", active = true) {
+
+        // ---- System ----
+        val pSystem = pages.add("system", words(R.string.set_system), R.drawable.ic_settings, words(R.string.set_system_hint), locked = !prefs.isDev) { verText }
+        val sys1 = pages.card(pSystem)
+        sys1.addView(note(words(R.string.set_server)).apply { setPadding(0, 0, 0, dp(6)) })
+        val urlRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val editUrl = input(prefs.serverUrl, "https://polaris.tailnet.ts.net", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
+        val testResultTv = note("").apply { visibility = View.GONE }
+        val btnTest = PanelSheet.pill(context, words(R.string.set_test), active = true) {
             testResultTv.visibility = View.VISIBLE
             testResultTv.setTextColor(col(R.color.fg_muted))
-            testResultTv.text = "Testing HTTPS connection…"
+            testResultTv.text = words(R.string.set_testing)
             repository.testConnectionAsync(editUrl.text.toString()) { ok, msg ->
                 mainHandler.post {
                     testResultTv.setTextColor(col(if (ok) R.color.emerald else R.color.danger_text))
                     testResultTv.text = msg
                 }
             }
-        }.apply {
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(14), 0, dp(14), 0)
         }
         urlRow.addView(editUrl, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(8) })
         urlRow.addView(btnTest, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)))
-        secServer.addView(urlRow)
-        secServer.addView(testResultTv)
-
-        val swOpenMeteo = sw("Open-Meteo offline weather fallback", prefs.fallbackOpenMeteo)
-        val deviceRow = TextView(context).apply {
-            text = "Device ID: ${prefs.deviceId}"
-            textSize = 12.5f
-            typeface = Typeface.MONOSPACE
-            setTextColor(col(R.color.fg_muted))
-            setPadding(0, dp(8), 0, dp(2))
-        }
-        val swBoot = sw("Launch on boot", prefs.autoStartOnBoot)
-        val swTelemetry = sw("Report battery & lux telemetry", prefs.telemetryEnabled)
-        val channelText = if (updateChannel.equals("dev", ignoreCase = true) || prefs.updateChannel == "dev") {
-            "Updates: test channel"
-        } else {
-            "Updates: stable"
-        }
-        val channelRow = TextView(context).apply {
-            text = channelText
-            textSize = 12f
-            typeface = Typeface.MONOSPACE
-            setTextColor(col(R.color.fg_muted))
-            setPadding(0, dp(4), 0, dp(6))
-        }
-        val pinLabel = TextView(context).apply {
-            text = "Settings unlock PIN (4 digits)"
-            textSize = 12f
-            setTextColor(col(R.color.fg_muted))
-            setPadding(0, dp(6), 0, dp(4))
-        }
-        val editPin = EditText(context).apply {
-            setText(prefs.settingsPin)
-            hint = "2580"
-            textSize = 13f
-            typeface = Typeface.MONOSPACE
-            setSingleLine(true)
-            inputType = InputType.TYPE_CLASS_NUMBER
-            setTextColor(col(R.color.fg_primary))
-            setHintTextColor(col(R.color.fg_muted))
-            setBackgroundResource(R.drawable.bg_dialog_input)
-            setPadding(dp(10), 0, dp(10), 0)
-            filters = arrayOf(android.text.InputFilter.LengthFilter(4))
-            layoutParams = LinearLayout.LayoutParams(dp(110), dp(38))
-        }
-        secServer.addView(swOpenMeteo)
-        secServer.addView(deviceRow)
-        secServer.addView(channelRow)
-        secServer.addView(swBoot)
-        secServer.addView(swTelemetry)
-        secServer.addView(pinLabel)
-        secServer.addView(editPin)
-        sheet.container.addView(secServer)
-
-        // ---- About ----
-        sheet.container.addView(PanelSheet.sectionTitle(context, "About", topDp = 4))
-        val secAbout = bentoCard()
-        secAbout.addView(TextView(context).apply {
-            text = "Quiet Panel $verText"
-            textSize = 12.5f
-            typeface = Typeface.MONOSPACE
-            setTextColor(col(R.color.fg_soft))
-        })
-        if (prefs.lastUpdateNotes.isNotBlank()) {
-            secAbout.addView(TextView(context).apply {
-                text = prefs.lastUpdateNotes
-                textSize = 11.5f
-                setTextColor(col(R.color.fg_muted))
-                setPadding(0, dp(4), 0, 0)
-            })
-        }
-        sheet.container.addView(secAbout)
-
+        sys1.addView(urlRow)
+        sys1.addView(testResultTv)
+        val waiting = repository.outbox.waiting
+        if (waiting > 0) sys1.addView(note(words(R.string.set_waiting, waiting)))
+        sys1.addView(swBoot)
+        sys1.addView(swTelemetry)
+        val sys2 = pages.card(pSystem)
+        sys2.addView(TextView(context).apply { text = words(R.string.set_version, verText); textSize = 13f; setTextColor(col(R.color.fg_soft)) })
+        val testChannel = updateChannel.equals("dev", ignoreCase = true) || prefs.updateChannel == "dev"
+        sys2.addView(note(words(if (testChannel) R.string.set_channel_dev else R.string.set_channel_stable)))
+        if (prefs.lastUpdateNotes.isNotBlank()) sys2.addView(note(prefs.lastUpdateNotes))
+        val sys3 = pages.card(pSystem)
+        sys3.addView(note(words(R.string.set_pin)).apply { setPadding(0, 0, 0, dp(6)) })
+        val editPin = input(prefs.settingsPin, "", InputType.TYPE_CLASS_NUMBER).apply { filters = arrayOf(android.text.InputFilter.LengthFilter(4)) }
+        sys3.addView(editPin, LinearLayout.LayoutParams(dp(110), dp(40)))
         val adminMode = prefs.accountMode
         if (adminMode != null) {
-            val modeLabel = if (adminMode == "dev") "Developer" else "Casual"
-            val modeReadOnly = TextView(context).apply {
-                text = context.getString(R.string.mode_admin_set, modeLabel)
-                textSize = 12f
-                typeface = Typeface.MONOSPACE
-                setTextColor(col(R.color.fg_muted))
-                gravity = Gravity.CENTER
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    gravity = Gravity.CENTER_HORIZONTAL
-                    topMargin = dp(8)
-                    bottomMargin = dp(6)
-                }
-            }
-            sheet.container.addView(modeReadOnly)
+            sys3.addView(note(context.getString(R.string.mode_admin_set, words(if (adminMode == "dev") R.string.set_mode_dev else R.string.set_mode_casual))))
         } else {
-            val modePill = PanelSheet.pill(context, "Mode: Developer ⇄ Everyday", active = false) {
-                val next = if (prefs.isDev) "casual" else "dev"
-                prefs.mode = next
-                repository.setDevicePrefsAsync(JSONObject().put("mode", next))
-                Toast.makeText(
-                    context,
-                    if (next == "dev") "Developer mode enabled" else "Everyday mode enabled",
-                    Toast.LENGTH_SHORT
-                ).show()
-                saved = true
-                sheet.dismiss()
-                onSaved()
-            }.apply {
-                textSize = 11.5f
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    gravity = Gravity.CENTER_HORIZONTAL
-                    topMargin = dp(8)
-                    bottomMargin = dp(6)
+            sys3.addView(segmentedRow(
+                title = words(R.string.set_mode),
+                options = listOf(words(R.string.set_mode_dev) to "dev", words(R.string.set_mode_casual) to "casual"),
+                initial = if (prefs.isDev) "dev" else "casual"
+            ) { m ->
+                if (m != (if (prefs.isDev) "dev" else "casual")) {
+                    prefs.mode = m
+                    modeChanged = true
+                    repository.setDevicePrefsAsync(JSONObject().put("mode", m))
                 }
-            }
-            sheet.container.addView(modePill)
+            })
+        }
+        sys3.addView(PanelSheet.pill(context, words(R.string.set_setup), active = false) { leaveTo(onRunSetup) },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(40)).apply { topMargin = dp(10) })
+
+        // ---- Developer ----
+        if (prefs.isDev) {
+            val pDev = pages.add("dev", words(R.string.set_dev), R.drawable.ic_code, words(R.string.set_dev_hint)) { "Voice Lab" }
+            val dev1 = pages.card(pDev)
+            dev1.addView(swShareAudio)
+            dev1.addView(swOpenMeteo)
+            dev1.addView(note(words(R.string.set_device, prefs.deviceId)))
+            voiceLabSection = VoiceLabSection(context, repository) { msg ->
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            }.also { it.build(pDev.body) }
         }
 
-        // Sticky Bottom Save / Cancel Bar
-        val footerBar = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        }
-        val cancelBtn = PanelSheet.pill(context, context.getString(R.string.btn_cancel), active = false) {
-            sheet.dismiss()
-        }.apply {
-            setPadding(dp(16), 0, dp(16), 0)
-        }
-        val saveBtn = PanelSheet.pill(context, context.getString(R.string.btn_save), active = true) {
-            prefs.displayMode = selectedDisplayMode
-            prefs.antiRetentionEnabled = swAntiRetention.isChecked
-            prefs.clockStyle = selectedClockStyle
-            prefs.accentTheme = selectedAccentTheme
-            prefs.pinnedActionId = selectedPinnedAction
+        fun picture(): String = listOf(
+            selectedDisplayMode, selectedClockStyle, selectedAccentTheme, selectedPinnedAction, clockHoldSec, weatherHoldSec, sleepStart, sleepEnd,
+            selectedLang, selectedSensitivity, selectedPause, selectedEar, selectedAvatar, selectedSize, leaveDelay, tStart, tEnd, selectedPace,
+            editLeaveChecklist.text.toString().trim(), editUrl.text.toString().trim(), editPin.text.toString().trim(),
+            if (routinesLoaded && routinesAllowed) buildRoutineSettings().toJson().toString() != originalRoutinesJson else false,
+            listOf(swVoice, swWakeWord, swFollow, swTts, swBrief, swVisits, swShowSec, swAntiRetention, swNightLock, swNightBlackout,
+                swVoiceSleep, swSensorDim, swBoot, swTelemetry, swShareAudio, swOpenMeteo).map { it.isChecked }
+        ).joinToString("|")
+        val before = picture()
+        store = {
+            val changed = picture() != before
+            if (changed) {
+                prefs.displayMode = selectedDisplayMode
+                prefs.antiRetentionEnabled = swAntiRetention.isChecked
+                prefs.clockStyle = selectedClockStyle
+                prefs.accentTheme = selectedAccentTheme
+                prefs.pinnedActionId = selectedPinnedAction
 
-            prefs.clockDurSec = clockHoldSec
-            prefs.wxDurSec = weatherHoldSec
-            prefs.showSeconds = swShowSec.isChecked
-            prefs.nightLockClock = swNightLock.isChecked
-            prefs.nightBlackout = swNightBlackout.isChecked
-            prefs.sensorDimEnabled = swSensorDim.isChecked
-            prefs.sleepStartMin = sleepStart
-            prefs.sleepEndMin = sleepEnd
+                prefs.clockDurSec = clockHoldSec
+                prefs.wxDurSec = weatherHoldSec
+                prefs.showSeconds = swShowSec.isChecked
+                prefs.nightLockClock = swNightLock.isChecked
+                prefs.nightBlackout = swNightBlackout.isChecked
+                prefs.sensorDimEnabled = swSensorDim.isChecked
+                prefs.sleepStartMin = sleepStart
+                prefs.sleepEndMin = sleepEnd
 
-            val langChanged = selectedLang != prefs.language
-            val paceChanged = selectedPace != prefs.walkPace
-            val newChecklist = editLeaveChecklist.text.toString().trim()
-            val leaveChanged = newChecklist != prefs.leaveChecklist || leaveDelay != prefs.leaveDelayMin
-            prefs.language = selectedLang
-            prefs.wakeSensitivity = selectedSensitivity
-            prefs.avatar = selectedAvatar
-            prefs.voiceEnabled = swVoice.isChecked
-            prefs.wakeWordEnabled = swWakeWord.isChecked
-            prefs.voiceMuteInSleep = swVoiceSleep.isChecked
-            prefs.speakReplies = swTts.isChecked
-            prefs.morningBriefing = swBrief.isChecked
-            prefs.followUp = swFollow.isChecked
-            prefs.shareWakeAudio = swShareAudio.isChecked
-            prefs.leaveChecklist = newChecklist
-            prefs.leaveDelayMin = leaveDelay
+                val langChanged = selectedLang != prefs.language
+                val paceChanged = selectedPace != prefs.walkPace
+                val newChecklist = editLeaveChecklist.text.toString().trim()
+                val leaveChanged = newChecklist != prefs.leaveChecklist || leaveDelay != prefs.leaveDelayMin
+                prefs.language = selectedLang
+                prefs.wakeSensitivity = selectedSensitivity
+                prefs.avatar = selectedAvatar
+                prefs.avatarSize = selectedSize
+                prefs.ear = selectedEar
+                prefs.avatarVisits = swVisits.isChecked
+                prefs.listenPauseMs = selectedPause
+                prefs.voiceEnabled = swVoice.isChecked
+                prefs.wakeWordEnabled = swWakeWord.isChecked
+                prefs.voiceMuteInSleep = swVoiceSleep.isChecked
+                prefs.speakReplies = swTts.isChecked
+                prefs.morningBriefing = swBrief.isChecked
+                prefs.followUp = swFollow.isChecked
+                prefs.shareWakeAudio = swShareAudio.isChecked
+                prefs.leaveChecklist = newChecklist
+                prefs.leaveDelayMin = leaveDelay
 
-            prefs.transitStartHour = tStart
-            prefs.transitEndHour = tEnd
-            prefs.walkPace = selectedPace
+                prefs.transitStartHour = tStart
+                prefs.transitEndHour = tEnd
+                prefs.walkPace = selectedPace
 
-            prefs.serverUrl = editUrl.text.toString()
-            prefs.fallbackOpenMeteo = swOpenMeteo.isChecked
-            prefs.autoStartOnBoot = swBoot.isChecked
-            prefs.telemetryEnabled = swTelemetry.isChecked
-            val newPin = editPin.text.toString().trim()
-            if (newPin.length == 4 && newPin.all { it.isDigit() }) {
-                prefs.settingsPin = newPin
-            }
+                prefs.serverUrl = editUrl.text.toString()
+                prefs.fallbackOpenMeteo = swOpenMeteo.isChecked
+                prefs.autoStartOnBoot = swBoot.isChecked
+                prefs.telemetryEnabled = swTelemetry.isChecked
+                val newPin = editPin.text.toString().trim()
+                if (newPin.length == 4 && newPin.all { it.isDigit() }) {
+                    prefs.settingsPin = newPin
+                }
 
-            if (paceChanged || langChanged || leaveChanged) {
-                repository.setDevicePrefsAsync(
-                    JSONObject()
-                        .put("pace", selectedPace)
-                        .put("lang", selectedLang)
-                        .put("leave_checklist", prefs.leaveChecklist)
-                        .put("leave_delay_min", prefs.leaveDelayMin)
-                )
-            }
-            if (routinesLoaded && routinesAllowed) {
-                val updated = buildRoutineSettings()
-                if (updated.toJson().toString() != originalRoutinesJson) {
-                    val appCtx = context.applicationContext
-                    repository.saveRoutinesAsync(updated) { _, err ->
-                        if (!err.isNullOrBlank()) {
-                            Handler(Looper.getMainLooper()).post {
-                                Toast.makeText(appCtx, err, Toast.LENGTH_LONG).show()
+                if (paceChanged || langChanged || leaveChanged) {
+                    repository.setDevicePrefsAsync(
+                        JSONObject()
+                            .put("pace", selectedPace)
+                            .put("lang", selectedLang)
+                            .put("leave_checklist", prefs.leaveChecklist)
+                            .put("leave_delay_min", prefs.leaveDelayMin)
+                    )
+                }
+                if (routinesLoaded && routinesAllowed) {
+                    val updated = buildRoutineSettings()
+                    if (updated.toJson().toString() != originalRoutinesJson) {
+                        val appCtx = context.applicationContext
+                        repository.saveRoutinesAsync(updated) { _, err ->
+                            if (!err.isNullOrBlank()) {
+                                Handler(Looper.getMainLooper()).post {
+                                    Toast.makeText(appCtx, err, Toast.LENGTH_LONG).show()
+                                }
                             }
                         }
                     }
                 }
+                if (prefs.panelToken.isNotBlank()) {
+                    repository.uploadProfileAsync(force = true)
+                }
             }
-            if (prefs.panelToken.isNotBlank()) {
-                repository.uploadProfileAsync(force = true)
-            }
-
-            saved = true
-            sheet.dismiss()
-            onSaved()
-        }.apply {
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(20), 0, dp(20), 0)
+            changed || modeChanged
         }
-        footerBar.addView(cancelBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)).apply { marginEnd = dp(8) })
-        footerBar.addView(saveBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)))
-        sheet.setFooter(footerBar)
 
+        pages.start()
         sheet.dialog.show()
     }
 }

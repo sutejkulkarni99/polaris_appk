@@ -27,16 +27,12 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Fetch Vosk wake-word model (small English, ~40 MB, Apache 2.0)
+      - name: Fetch the speech engine (sherpa-onnx, Apache 2.0)
         run: |
           set -e
-          D=android-app/app/src/main/assets/vosk-model
-          rm -rf "$D" && mkdir -p "$D" /tmp/vosk
-          curl -fsSL --retry 3 -o /tmp/vosk/m.zip https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip
-          unzip -q /tmp/vosk/m.zip -d /tmp/vosk
-          cp -r /tmp/vosk/vosk-model-small-en-us-0.15/. "$D"/
-          rm -rf "$D/rescore" "$D/rnnlm"
-          ls -la "$D"; du -sh "$D"
+          mkdir -p android-app/app/libs
+          curl -fsSL --retry 3 -o android-app/app/libs/sherpa-onnx.aar https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-static-link-onnxruntime-2.0.4.aar
+          echo "0a8a733aeec4da28f0a22375606ee1c7d8b9c7125babd707a9a0d4e3a3975087  android-app/app/libs/sherpa-onnx.aar" | sha256sum -c
 
       - name: Restore permanent signing key (GitHub secret)
         env:

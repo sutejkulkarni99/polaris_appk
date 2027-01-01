@@ -69,19 +69,20 @@ class AvatarArt {
     private fun talk(x: Float): Float =
         (.45f + .34f * sin(x * 6.3f) + .26f * sin(x * 11.1f + 1f) + .2f * sin(x * 2.9f + 2f)).coerceIn(0f, 1f) * (.35f + .65f * max(0f, sin(x * 1.7f + .6f)))
 
-    /** whole panel: the figure stands on the right (landscape) or in the upper middle (portrait) */
-    fun draw(canvas: Canvas, w: Float, h: Float) {
-        val land = w >= h
-        val u = if (land) h else min(w * .95f, h * .6f)
-        val x = if (land) w * cur[X] else w * (.5f + (cur[X] - .73f) * .9f)
-        val y = if (land) h * cur[Y] else h * .36f + (cur[Y] - .545f) * u
-        paintAt(canvas, x, y, u * .66f / 620f * cur[S] * 1.25f)
+    /** Lower right corner: [x] = middle in pixels, [floor] = where the feet stand, [high] = height of the figure in pixels.
+     *  [duck] 0 = stands, 1 = fully below the floor. Everything below the floor is cut off. */
+    fun drawCorner(canvas: Canvas, w: Float, floor: Float, x: Float, high: Float, duck: Float, lean: Float, hop: Float) {
+        val k = high / 620f
+        canvas.save()
+        canvas.clipRect(0f, 0f, w, floor)
+        paintAt(canvas, x, floor + (-262f + duck * 560f) * k - hop * high * .14f, k, lean)
+        canvas.restore()
     }
 
     /** one small picture, centred */
     fun drawFit(canvas: Canvas, w: Float, h: Float) = paintAt(canvas, w / 2f, h * .55f, min(w, h) / 790f)
 
-    private fun paintAt(canvas: Canvas, x: Float, y: Float, k: Float) {
+    private fun paintAt(canvas: Canvas, x: Float, y: Float, k: Float, lean: Float = 0f) {
         c = canvas; alpha = 1f
         c.save(); c.translate(x, y); c.scale(k, k)
         val bob = sin(t * 1.7f) * 9f * cur[BOB] + if (pose == Pose.EXCITED) -abs(sin(t * 6f)) * 34f else 0f
@@ -90,7 +91,7 @@ class AvatarArt {
         val br = 1f + .012f * sin(t * (if (cur[Z] > .5f) 1.1f else 1.9f)) * (1f + cur[Z])
         c.scale(2f - br, br * cur[SQ])
         effects(false)
-        c.rotate(cur[TILT])
+        c.rotate(cur[TILT] + lean)
         halo(0f, -30f, 340f, ring(kind.glow), .08f + .3f * cur[GLOW])
         val fl = if (pose == Pose.LISTEN) lvl * 7f else 0f
         val w1 = sin(t * 1.5f) * 3f
@@ -121,7 +122,7 @@ class AvatarArt {
                 leaf(50f, 68f, if (sleep) -18f else -((if (think) 138f else cur[RA]) + right), 104f, 20f)
             }
         }
-        c.rotate(-cur[TILT])
+        c.rotate(-cur[TILT] - lean)
         effects(true)
         c.restore()
     }
@@ -464,7 +465,7 @@ class AvatarArt {
             Pose.HUH to pose(TILT to 12f, TURN to -.2f, EL to 34f, ER to -12f, OR to .8f, BL to 1f, BR to 1f, BT to -.6f, SM to -.5f, MW to .6f, BLUSH to .1f, LA to 44f, RA to 44f, GLOW to .35f),
             Pose.ALERT to pose(TURN to -.3f, TILT to -2f, EL to -14f, ER to -14f, OL to 1.15f, OR to 1.15f, BL to 1f, BR to 1f, BT to -.3f, SM to -.3f, MO to .35f, MW to .5f, BLUSH to 0f, RED to 1f, LA to 40f, RA to 132f, RY to 52f, GLOW to .9f),
             Pose.SLEEP to pose(X to .81f, Y to .74f, S to .6f, TILT to -15f, TURN to -.5f, SQ to .9f, EL to -34f, ER to 30f, OL to 0f, OR to 0f, CV to -1f, SM to .3f, MW to .5f, BLUSH to .45f, LX to -186f, LY to 186f, LA to -56f, RX to 186f, RY to 196f, RA to -60f, Z to 1f, GLOW to .12f, BOB to .35f),
-            Pose.PEEK to pose(X to .975f, Y to .55f, TILT to -17f, TURN to -.7f, EL to -6f, ER to -4f, LX to -196f, LY to 96f, LA to 58f, SM to .75f, LOOK to -7f, BLUSH to .8f, GLOW to .6f),
+            Pose.PEEK to pose(LX to -150f, LY to -60f, LA to 150f, RX to 150f, RY to -60f, RA to 150f, SM to .75f, LOOK to -5f, LOOKY to -3f, BLUSH to .8f, GLOW to .55f),
             Pose.HAPPY to pose(OL to 0f, OR to 0f, SM to 1f, MO to .55f, BLUSH to 1f, LA to 30f, RA to 30f, EL to -6f, ER to 6f, GLOW to .9f),
             Pose.CURIOUS to pose(TILT to 9f, EL to -10f, ER to 14f, OL to 1.15f, OR to 1.15f, MO to .5f, MW to .28f, SM to .1f, LOOK to -4f, LOOKY to -3f),
             Pose.EXCITED to pose(EL to -14f, ER to 14f, SM to 1f, MO to .9f, MW to 1.1f, BLUSH to 1f, LA to 140f, RA to 140f, LX to -238f, LY to 60f, RX to 238f, RY to 60f, BL to 1f, BR to 1f, GLOW to 1f, BOB to 2f),

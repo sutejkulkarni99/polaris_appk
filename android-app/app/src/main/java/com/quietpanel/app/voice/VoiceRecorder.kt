@@ -11,8 +11,9 @@ import kotlin.math.max
 import kotlin.math.sqrt
 
 /**
- * Records one spoken request: 16 kHz mono 16-bit PCM, stops after ~0.9 s of silence
- * (energy-based end-of-speech detection), max 8 s. Returns a complete WAV file.
+ * Records one spoken request: 16 kHz mono 16-bit PCM, stops when the speaker pauses, max 15 s.
+ * Since 4.4.1 (see EndOfSpeech) "silence" is measured against the room and against this speaker,
+ * no longer with a fixed loudness limit, which cut off soft words. Returns a complete WAV file.
  * Reuses a fixed PCM chunk buffer to avoid GC churn (50 allocs/sec removed).
  */
 class VoiceRecorder {
@@ -25,8 +26,8 @@ class VoiceRecorder {
 
     @SuppressLint("MissingPermission")
     fun record(
-        maxMs: Int = 8000,
-        silenceMs: Int = 900,
+        maxMs: Int = 15000,
+        silenceMs: Int = 1200,
         noSpeechTimeoutMs: Int = 5000,
         onLevel: (Float) -> Unit = {},
         onDone: (wav: ByteArray?, error: String?) -> Unit
@@ -56,12 +57,8 @@ class VoiceRecorder {
             val chunk = ShortArray(320) // 20 ms
             val chunkBytes = ByteArray(chunk.size * 2)
             val pcm = ByteArrayOutputStream(rate * 4)
-            var noise = 250.0
-            var speechChunks = 0
-            var started = false
-            var silentChunks = 0
+            val ear = EndOfSpeech(silenceMs, noSpeechTimeoutMs)
             var elapsed = 0
-            val silenceLimit = silenceMs / 20
             try {
                 rec.startRecording()
                 while (!cancelled && elapsed < maxMs) {
@@ -79,21 +76,7 @@ class VoiceRecorder {
                     pcm.write(chunkBytes, 0, bp)
                     val rms = sqrt(sum / n)
                     onLevel((rms / 3000.0).coerceIn(0.0, 1.0).toFloat())
-                    val threshold = max(noise * 3.2, 650.0)
-                    if (rms > threshold) {
-                        speechChunks++
-                        silentChunks = 0
-                        if (speechChunks >= 6) started = true
-                    } else {
-                        speechChunks = 0
-                        noise = noise * 0.97 + rms * 0.03
-                        if (started) {
-                            silentChunks++
-                            if (silentChunks >= silenceLimit) break
-                        } else if (elapsed > noSpeechTimeoutMs) {
-                            break
-                        }
-                    }
+                    if (ear.isDone(rms, elapsed)) break
                 }
             } catch (_: Exception) {
                 if (!cancelled) {
@@ -108,7 +91,7 @@ class VoiceRecorder {
             }
             when {
                 cancelled -> onDone(null, null)
-                !started -> onDone(null, "Didn't hear anything")
+                !ear.started -> onDone(null, "Didn't hear anything")
                 else -> onDone(toWav(pcm.toByteArray(), rate), null)
             }
         }, "voice-recorder")

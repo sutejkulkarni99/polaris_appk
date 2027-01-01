@@ -138,6 +138,38 @@ class PanelPrefs(context: Context) {
         get() = prefs.getString("avatar", "pip") ?: "pip"
         set(v) = prefs.edit().putString("avatar", v).apply()
 
+    /** size of the voice figure: s, m, l or xl */
+    var avatarSize: String
+        get() = prefs.getString("avatar_size", "m") ?: "m"
+        set(v) = prefs.edit().putString("avatar_size", v).apply()
+
+    /** who understands simple sentences: auto, device or server */
+    var ear: String
+        get() = prefs.getString("ear", "auto") ?: "auto"
+        set(v) = prefs.edit().putString("ear", if (v == "device" || v == "server") v else "auto").apply()
+    /** time of the speech model for the sample sentence on this device, 0 = not measured */
+    var earMs: Int
+        get() = prefs.getInt("ear_ms", 0)
+        set(v) = prefs.edit().putInt("ear_ms", v).apply()
+    val earTryKey: String get() = prefs.getString("ear_try_key", "") ?: ""
+    val earTries: Int get() = prefs.getInt("ear_tries", 0)
+    /** written at once, because an error in the speech engine could end the app right after it */
+    @android.annotation.SuppressLint("ApplySharedPref")
+    fun noteEarTry(key: String, n: Int) { prefs.edit().putString("ear_try_key", key).putInt("ear_tries", n).commit() }
+    var appBuild: Int
+        get() = prefs.getInt("app_build", 0)
+        set(v) = prefs.edit().putInt("app_build", v).apply()
+
+    /** the figure looks out of the corner now and then, also when nobody talks */
+    var avatarVisits: Boolean
+        get() = prefs.getBoolean("avatar_visits", true)
+        set(v) = prefs.edit().putBoolean("avatar_visits", v).apply()
+
+    /** How long a pause may be before the panel answers, in ms */
+    var listenPauseMs: Int
+        get() = prefs.getInt("listen_pause_ms", 1200).coerceIn(600, 3000)
+        set(v) = prefs.edit().putInt("listen_pause_ms", v.coerceIn(600, 3000)).apply()
+
     // ---- v2.2: transit board window (hours, local). start == end -> off; 0..24 -> all day ----
     var transitStartHour: Int
         get() = prefs.getInt("transit_start_h", 6).coerceIn(0, 24)
@@ -646,7 +678,11 @@ class PanelPrefs(context: Context) {
             "accent_theme" to ProfileType.STRING,
             "lcd_anti_retention" to ProfileType.BOOL,
             "pinned_action_id" to ProfileType.STRING,
-            "avatar" to ProfileType.STRING
+            "avatar" to ProfileType.STRING,
+            "avatar_size" to ProfileType.STRING,
+            "ear" to ProfileType.STRING,
+            "avatar_visits" to ProfileType.BOOL,
+            "listen_pause_ms" to ProfileType.INT
         )
 
         val PROFILE_KEYS: List<String> = PROFILE_KEY_TYPES.keys.toList()

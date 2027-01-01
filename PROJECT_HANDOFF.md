@@ -137,3 +137,10 @@
    - **STT:** `faster-whisper` (`small` `int8`) on homelab with `initial_prompt` seeded with local German stop/street/device names.
    - **Intent & Tools:** Fast deterministic router + small local LLM via `Ollama` (`qwen2.5:3b` / `llama3.2:3b`) calling Polaris tools (weather, transit departures, shared household `.ics` / CalDAV calendars for user & girlfriend, Tapo lights).
    - **TTS & UI:** `piper-tts` on homelab streams natural speech back while temporarily flashing the relevant response card on screen.
+
+## 4.5.0 (code 21)
+- Voice figure: small, lives in the lower right corner (`CornerWalk.kt`, `AvatarView.kt`), 4 sizes (pref `avatar_size`), peeks now and then (`avatar_visits`).
+- Recording ends with `EndOfSpeech.kt` (speaker level and noise, pause from pref `listen_pause_ms`). Do not go back to a fixed threshold.
+- Settings in groups: `SettingsPages.kt` (frame) and `SettingsDialog.kt` (rows). Changes are saved when the page closes. System needs the PIN in everyday mode.
+- Tablet first: `QuickEar.kt` (sherpa-onnx, speech model on the device) and `QuickRules.kt` (the whole sentence must fit a rule, everything else goes to Polaris). `OutBox.kt` reports to `POST /api/panel/sync`.
+- Models are no longer in the app: `PackageStore.kt` loads them from `/api/panel/packages`. CI downloads only the speech engine into `app/libs` (not in git).

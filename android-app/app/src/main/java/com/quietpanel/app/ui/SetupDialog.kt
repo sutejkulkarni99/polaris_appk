@@ -84,9 +84,9 @@ class SetupDialog(
         var serverUrl = prefs.serverUrl.ifBlank { PanelPrefs.BUILTIN_URLS.first() }
         var deviceId = PairDialog.defaultDeviceName(prefs)
         var room = prefs.room
-        val (gb, is64) = deviceInfo()
-        val suggestLocal = gb >= 5.5 && is64
-        var selectedProfile = if (prefs.setupDone) prefs.profile else if (suggestLocal) "local" else "thin"
+        val (gb, _) = deviceInfo()
+        var selectedProfile = if (prefs.setupDone) prefs.profile else "thin"
+        var selectedEar = prefs.ear
         var fixedPos = prefs.fixedPosition
         var selectedPace = prefs.walkPace
         val pinnedStops = mutableSetOf<String>()
@@ -492,20 +492,20 @@ class SetupDialog(
                     hubCard.addView(TextView(activity).apply {
                         text = String.format(
                             Locale.US,
-                            "Voice Profile (%.1f GB RAM · %s)",
-                            gb,
-                            if (suggestLocal) "Local recommended" else "Thin recommended"
+                            "%s (%.1f GB RAM)",
+                            activity.getString(R.string.set_ear),
+                            gb
                         )
                         textSize = 11.5f
                         setTextColor(col(R.color.fg_muted))
                         setPadding(0, dp(10), 0, dp(6))
                     })
                     val profRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
-                    val profOpts = listOf("Local voice" to "local", "Thin (Polaris)" to "thin")
+                    val profOpts = listOf(activity.getString(R.string.set_ear_auto) to "auto", activity.getString(R.string.set_ear_device) to "device", activity.getString(R.string.set_ear_server) to "server")
                     val profViews = mutableListOf<Pair<String, TextView>>()
                     fun syncProf() {
                         profViews.forEach { (p, tv) ->
-                            val active = p == selectedProfile
+                            val active = p == selectedEar
                             tv.setBackgroundResource(if (active) R.drawable.bg_pill_active else R.drawable.bg_pill)
                             tv.setTextColor(col(if (active) R.color.accent else R.color.fg_soft))
                         }
@@ -517,17 +517,23 @@ class SetupDialog(
                             gravity = Gravity.CENTER
                             setOnClickListener { v ->
                                 v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                                selectedProfile = key
+                                selectedEar = key
                                 syncProf()
                             }
                         }
                         profViews.add(key to tv)
                         profRow.addView(tv, LinearLayout.LayoutParams(0, dp(34), 1f).apply {
-                            if (idx == 0) marginEnd = dp(8)
+                            if (idx < profOpts.lastIndex) marginEnd = dp(8)
                         })
                     }
                     syncProf()
                     hubCard.addView(profRow)
+                    hubCard.addView(TextView(activity).apply {
+                        text = activity.getString(R.string.set_ear_note)
+                        textSize = 11.5f
+                        setTextColor(col(R.color.fg_muted))
+                        setPadding(0, dp(6), 0, 0)
+                    })
 
                     hubCard.addView(TextView(activity).apply {
                         text = "Who uses this panel?"
@@ -971,6 +977,7 @@ class SetupDialog(
                             prefs.deviceId = deviceId.ifBlank { "panel" }
                             prefs.room = room
                             prefs.profile = selectedProfile
+                            prefs.ear = selectedEar
                             prefs.language = selectedLang
                             if (prefs.accountMode == null) {
                                 prefs.mode = selectedMode

@@ -705,6 +705,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        repository.outbox.flush()
         voice.updateMicButton()
         if (sum.updateChannel.isNotBlank()) prefs.updateChannel = sum.updateChannel
         updater.maybeAutoUpdate(sum, System.currentTimeMillis() - lastTouchMs) { msg ->
@@ -839,7 +840,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun isSettingsLocked(): Boolean =
-        (!prefs.isDev || prefs.settingsLockRemote) && System.currentTimeMillis() >= settingsUnlockedUntilMs
+        prefs.settingsLockRemote && System.currentTimeMillis() >= settingsUnlockedUntilMs
 
     private fun requestSettingsUnlock() {
         onDialogOpened()
@@ -877,6 +878,7 @@ class MainActivity : AppCompatActivity() {
             repository = repository,
             wakeStatus = voice.wakeStatus,
             voiceStatus = voice.localStatus,
+            earStatus = voice.earStatus,
             onRunSetup = { openSetup() },
             latestVersion = currentSummary?.latestVersion.orEmpty(),
             latestCode = currentSummary?.latestCode ?: 0,

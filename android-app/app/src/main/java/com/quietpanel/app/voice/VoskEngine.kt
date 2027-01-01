@@ -79,11 +79,19 @@ class VoskEngine(
         private val RING_COMMANDS = setOf("stop", "cancel", "snooze")
         private val WHITESPACE_RX = Regex("\\s+")
 
-        fun modelBundled(ctx: Context): Boolean = try {
+        private fun inAssets(ctx: Context): Boolean = try {
             ctx.assets.list(ASSET_DIR)?.isNotEmpty() == true
         } catch (_: Exception) {
             false
         }
+
+        /** The model is no longer part of the app: it comes from Polaris (packages) or is still there from an older version. */
+        private fun savedModel(ctx: Context): File? {
+            val got = File(ctx.filesDir, "packages").listFiles()?.filter { it.name.startsWith("wake-") && File(it, ".ok").exists() }.orEmpty().sortedByDescending { it.name }
+            return (got + File(ctx.filesDir, "vosk-model")).firstOrNull { File(it, "am/final.mdl").length() > 1_000_000L }
+        }
+
+        fun modelBundled(ctx: Context): Boolean = inAssets(ctx) || savedModel(ctx) != null
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -629,6 +637,7 @@ class VoskEngine(
 
     /** Copy assets/vosk-model to filesDir once per app version. */
     private fun unpack(): File {
+        if (!inAssets(context)) return savedModel(context) ?: throw IllegalStateException("no wake word model yet")
         val ver = try {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "x"
         } catch (_: Exception) {

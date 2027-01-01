@@ -216,6 +216,7 @@ class TimeKeeper(private val context: Context, private val prefs: PanelPrefs) {
     }
 
     fun hasRunning(): Boolean = items.isNotEmpty()
+    fun timerCount(): Int = items.count { it.kind == Kind.TIMER }
 
     // ---------------- helpers ----------------
     private fun hourOf(ms: Long): Int = Calendar.getInstance().apply { timeInMillis = ms }.get(Calendar.HOUR_OF_DAY)

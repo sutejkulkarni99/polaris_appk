@@ -90,6 +90,12 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
         context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode
     } catch (_: Exception) { 0L }
 
+    /** speech models from Polaris, and everything the panel did by itself and still has to report */
+    val packages = PackageStore(context.applicationContext, prefs, slowClient) { normalizeUrl(prefs.serverUrl) }
+    val outbox = OutBox(context.applicationContext, prefs, client) { normalizeUrl(prefs.serverUrl) }
+
+    init { prefs.appBuild = appVersionCode.toInt() }
+
     private fun enc(v: String): String = URLEncoder.encode(v, "UTF-8")
 
     /** device_id + rounded location (if allowed) as query string for the summary. */

@@ -7,6 +7,7 @@ import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
@@ -81,7 +82,36 @@ class VoiceController(
     )
     private val local = LocalSpeech(activity) { prefs.language }
     private var localSttBroken = false
-    private val useLocalStt: Boolean get() = prefs.profile == "local" && !localSttBroken && local.sttAvailable
+    private val ear = QuickEar(prefs)
+    /** simple English sentences are understood on this device */
+    private val earOn: Boolean get() = prefs.ear != "server" && prefs.language != "de" && ear.usable(prefs.ear == "device")
+    private var quickTopic = ""
+    private var quickAtMs = 0L
+    private var quickLevel = 0
+    private var turnNo = 0
+    private var modelsAtMs = -60_000L
+    val earStatus: String get() = when {
+        prefs.ear == "server" -> ""
+        prefs.language == "de" -> "English only, Polaris does it"
+        else -> ear.state().ifBlank { repository.packages.progress }
+    }
+
+    /** Gets the speech models from Polaris if this device needs them, and loads what is there. */
+    fun syncModels(now: Boolean = false) {
+        val t = SystemClock.elapsedRealtime()
+        if (!now && t - modelsAtMs < 15_000L) return
+        modelsAtMs = t
+        if (now) ear.again()
+        val want = HashSet<String>()
+        if (prefs.voiceEnabled && prefs.wakeWordEnabled && !VoskEngine.modelBundled(activity)) want.add("wake")
+        val wantEar = prefs.voiceEnabled && prefs.ear != "server" && prefs.language != "de"
+        if (wantEar) want.add("ear")
+        if (wantEar) repository.packages.folder("ear")?.let { d -> if (!ear.isLoaded && resumed) ear.load(d) { main.post { if (earOn) local.initTts() } } }
+        else if (ear.isLoaded) ear.release()
+        repository.packages.sync(want, now) { kind -> main.post { if (kind == "wake") syncWake() else syncModels(now = true) } }
+    }
+
+    private val useLocalStt: Boolean get() = prefs.profile == "local" && !earOn && !localSttBroken && local.sttAvailable
     private val useLocalTts: Boolean get() = prefs.profile == "local" && local.ttsReady
     private val hideCard = Runnable {
         if (state != State.RINGING) {
@@ -114,6 +144,29 @@ class VoiceController(
     init {
         binding.btnTalkNew.setOnClickListener { askTextQuestion("new question") }
         binding.voiceAvatar.setAvatar(prefs.avatar)
+        binding.voiceAvatar.setSize(prefs.avatarSize)
+        // upright phone: the figure stands on top of the card, not in front of the text
+        binding.voiceCard.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeFigure() }
+    }
+
+    private fun placeFigure() {
+        val r = binding.root
+        val onCard = r.height > r.width && binding.voiceCard.visibility == View.VISIBLE
+        binding.voiceAvatar.setFloor(if (onCard) (r.height - binding.voiceCard.top).toFloat().coerceIn(0f, r.height * .6f) else 0f)
+    }
+
+    private var nextVisitMs = 0L
+    /** Now and then the figure looks out of its corner, only when nothing else is going on. */
+    private fun maybeVisit() {
+        val now = System.currentTimeMillis()
+        if (nextVisitMs == 0L) { nextVisitMs = now + 120_000L; return }
+        if (now < nextVisitMs) return
+        nextVisitMs = now + 240_000L + (Math.random() * 360_000).toLong()
+        if (!prefs.avatarVisits || !prefs.voiceEnabled || !resumed || inCall) return
+        if (nightMode || blackoutMode || prefs.isInSleepWindow() || isAway()) return
+        if (state != State.IDLE || binding.voiceCard.visibility == View.VISIBLE) return
+        if (binding.slideshowOverlay.visibility == View.VISIBLE) return
+        binding.voiceAvatar.visit(9_000L)
     }
 
     /** The figure follows the state of the voice. What happens while idle is decided by the card (notifyVoiceUiActive). */
@@ -131,14 +184,14 @@ class VoiceController(
         if (next != State.LISTENING) v.setMic(0f)
     }
 
-    /** With a figure the card moves to the left in landscape, so that both have room. */
+    /** With a figure the card starts on the left in landscape, so that the corner stays free. */
     private fun layoutCard() {
         val w = binding.root.width
         val side = binding.voiceAvatar.isShowing && w > binding.root.height
         val lp = binding.voiceCard.layoutParams as? FrameLayout.LayoutParams ?: return
         val g = Gravity.BOTTOM or (if (side) Gravity.START else Gravity.CENTER_HORIZONTAL)
         if (lp.gravity != g) { lp.gravity = g; binding.voiceCard.layoutParams = lp }
-        val max = if (side) (w * 0.46f).toInt() else Int.MAX_VALUE
+        val max = if (side) (w * (if (prefs.avatarSize == "xl") 0.46f else 0.6f)).toInt() else Int.MAX_VALUE
         binding.voiceHeard.maxWidth = max
         binding.voiceReply.maxWidth = max
     }
@@ -208,6 +261,7 @@ class VoiceController(
 
     private fun notifyVoiceUiActive() {
         val active = state != State.IDLE || binding.voiceCard.visibility == View.VISIBLE
+        placeFigure()
         if (!active) binding.voiceAvatar.hide()
         onVoiceUiActiveChanged(active)
     }
@@ -258,6 +312,8 @@ class VoiceController(
         if (prefs.profile == "local") local.initTts()
         vosk.reloadSensitivity()
         binding.voiceAvatar.setAvatar(prefs.avatar)
+        binding.voiceAvatar.setSize(prefs.avatarSize)
+        syncModels(now = true)
         updateMicButton()
         vosk.stop()
         syncWake()
@@ -329,6 +385,8 @@ class VoiceController(
         }
         val due = keeper.takeDue()
         if (due.isNotEmpty()) ring(due)
+        maybeVisit()
+        syncModels()
         val b = keeper.badgeText()
         if (b == null) binding.timerBadge.visibility = View.GONE
         else { binding.timerBadge.text = b; binding.timerBadge.visibility = View.VISIBLE }
@@ -436,6 +494,7 @@ class VoiceController(
                 return@postDelayed
             }
             recorder.record(
+                silenceMs = prefs.listenPauseMs,
                 noSpeechTimeoutMs = if (followUp) 4000 else 5000,
                 onLevel = { lvl ->
                     main.post {
@@ -532,7 +591,53 @@ class VoiceController(
         showCard("Thinking…", "", "")
         if (followUp) showTalk()
         syncWake()
-        repository.sendVoiceAsync(wav, listenSource) { res -> main.post { onResult(res) } }
+        val src = listenSource
+        fun polaris() = repository.sendVoiceAsync(wav, src) { res -> main.post { onResult(res) } }
+        if (!earOn) { polaris(); return }
+        // first this device: simple sentences are answered at once, everything else goes to Polaris
+        val turn = ++turnNo
+        var decided = false
+        fun decide(text: String?, ms: Int) {
+            if (decided || turn != turnNo) return
+            decided = true
+            if (state != State.THINKING) return
+            val topic = if (followUp && SystemClock.elapsedRealtime() - quickAtMs < 60_000L) quickTopic else ""
+            val a = if (text.isNullOrBlank()) null else QuickRules.handle(text, topic, keeper.timerCount())
+            if (a != null) { onQuick(text.orEmpty(), a, ms, src, wav); return }
+            quickTopic = ""
+            if (!isPolarisOnline()) lastHeardLocal = text.orEmpty()
+            polaris()
+        }
+        main.postDelayed({ decide(null, 0) }, 1500L)
+        ear.hear(wav) { text, ms -> main.post { decide(text, ms) } }
+    }
+
+    /** The panel answers by itself. Polaris gets the result in the background. */
+    private fun onQuick(heard: String, a: QuickRules.Answer, ms: Int, src: String, wav: ByteArray?) {
+        sendPendingWake("spoke", heard)
+        lastHeardLocal = ""
+        val own: String? = when (val op = a.op) {
+            is QuickRules.Op.TimerAdd -> { keeper.addTimer(op.seconds, op.label); null }
+            is QuickRules.Op.TimerCancel -> if (keeper.cancelTimers("") == 0) "There are no timers running." else null
+            is QuickRules.Op.TimerQuery -> keeper.queryText("")
+            is QuickRules.Op.ShopAdd -> { repository.outbox.add("shop_add", JSONObject().put("text", op.text)); null }
+            null -> null
+        }
+        val reply = own ?: a.reply
+        val log = JSONObject().put("heard", heard).put("reply", reply).put("topic", a.topic).put("ms", ms).put("src", src)
+        if (wav != null && isSharingWakeAudio && wav.size < 480_000) log.put("audio_b64", android.util.Base64.encodeToString(wav, android.util.Base64.NO_WRAP))
+        repository.outbox.add("turn", log)
+        tick()
+        quickLevel = if (src == "followup") quickLevel + 1 else 1
+        quickTopic = if (a.end) "" else a.topic
+        quickAtMs = SystemClock.elapsedRealtime()
+        val most = when (a.topic) { "shopping" -> 5; "sum" -> 3; else -> 1 }
+        talkMax = if (a.end || most == 1) 0 else most
+        talkLevel = quickLevel.coerceAtMost(most)
+        showCard("On this device" + String.format(Locale.US, " · %.1fs", ms / 1000f), "“$heard”", reply)
+        showTalk()
+        val goOn = prefs.followUp && !a.end && quickLevel < most
+        sayLocal(reply, 7000L) { if (goOn && resumed && state == State.IDLE) startListening("followup") }
     }
 
     /** Morning briefing (first wave after 06:00, or "good morning"). */
@@ -571,6 +676,8 @@ class VoiceController(
         showCard("Thinking…", "“$q”", "")
         syncWake()
         listenSource = source
+        turnNo++
+        if (source == "wake" && earOn) QuickRules.handle(q, "", keeper.timerCount())?.let { onQuick(q, it, 0, source, null); return }
         repository.sendTextAsync(q, speak = !useLocalTts, src = source) { res -> main.post { onResult(res) } }
     }
 
@@ -598,6 +705,7 @@ class VoiceController(
             return
         }
         lastHeardLocal = ""
+        quickTopic = ""; quickLevel = 0
         if (res.heard.isBlank()) {
             vosk.suppressWakeFor(1200L)
             updateState(State.IDLE)
@@ -737,6 +845,7 @@ class VoiceController(
     private fun sayLocal(text: String, hold: Long, then: () -> Unit = {}) {
         if (useLocalTts) { speakLocal(text, hold, then); return }
         if (!isPolarisOnline()) {
+            if (local.ttsReady) { speakLocal(text, hold, then); return }
             updateState(State.IDLE)
             scheduleHide(hold)
             then()
@@ -936,6 +1045,7 @@ class VoiceController(
         try { tone?.stopTone(); tone?.release() } catch (_: Exception) {}
         tone = null
         vosk.shutdown()
+        ear.release()
         recorder.cancel()
         player.stop()
         local.shutdown()

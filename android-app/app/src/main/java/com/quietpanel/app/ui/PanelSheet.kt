@@ -40,8 +40,17 @@ object PanelSheet {
         private val scrollView: ScrollView,
         private val autoCloseMs: Long,
         private val handler: Handler,
-        private val autoCloseRunnable: Runnable
+        private val autoCloseRunnable: Runnable,
+        private val sideSlot: ScrollView? = null
     ) {
+        /** A column on the left that stays while the right side scrolls (wide sheets only). */
+        fun setSide(view: View) {
+            val slot = sideSlot ?: return
+            slot.removeAllViews()
+            slot.addView(view)
+            slot.visibility = View.VISIBLE
+        }
+
         fun setHeader(view: View) {
             headerSlot.removeAllViews()
             headerSlot.addView(
@@ -104,11 +113,13 @@ object PanelSheet {
         context: Context,
         cancelableOnTouchOutside: Boolean = true,
         autoCloseMs: Long = 0L,
+        maxWidthDp: Int = 520,
+        sideWidthDp: Int = 0,
         onDismissed: (() -> Unit)? = null
     ): SheetHandle {
         val dialog = Dialog(context, R.style.Theme_QuietPanel_Dialog)
         val dm = context.resources.displayMetrics
-        val maxW = dp(context, 520)
+        val maxW = dp(context, maxWidthDp)
         val widthPx = min(maxW, (dm.widthPixels * 0.92f).toInt())
         val maxH = (dm.heightPixels * 0.90f).toInt()
         val palette = activePalette(context)
@@ -166,14 +177,23 @@ object PanelSheet {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
         )
-        cardRoot.addView(
-            scroll,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                0,
-                1f
+        var side: ScrollView? = null
+        if (sideWidthDp > 0) {
+            val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+            side = ScrollView(context).apply { overScrollMode = View.OVER_SCROLL_NEVER; isVerticalScrollBarEnabled = false }
+            row.addView(side, LinearLayout.LayoutParams(dp(context, sideWidthDp), LinearLayout.LayoutParams.MATCH_PARENT).apply { marginEnd = dp(context, 18) })
+            row.addView(scroll, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+            cardRoot.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        } else {
+            cardRoot.addView(
+                scroll,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    0,
+                    1f
+                )
             )
-        )
+        }
         cardRoot.addView(
             footerSlot,
             LinearLayout.LayoutParams(
@@ -186,14 +206,14 @@ object PanelSheet {
             cardRoot,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT
+                if (sideWidthDp > 0) FrameLayout.LayoutParams.MATCH_PARENT else FrameLayout.LayoutParams.WRAP_CONTENT
             )
         )
 
         dialog.setContentView(frame)
         dialog.setCanceledOnTouchOutside(cancelableOnTouchOutside)
         dialog.window?.apply {
-            setLayout(widthPx, WindowManager.LayoutParams.WRAP_CONTENT)
+            setLayout(widthPx, if (sideWidthDp > 0) maxH else WindowManager.LayoutParams.WRAP_CONTENT)
             setGravity(Gravity.CENTER)
             setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
@@ -217,7 +237,7 @@ object PanelSheet {
                 .start()
         }
 
-        val handle = SheetHandle(dialog, content, headerSlot, footerSlot, scroll, autoCloseMs, handler, autoCloseRunnable)
+        val handle = SheetHandle(dialog, content, headerSlot, footerSlot, scroll, autoCloseMs, handler, autoCloseRunnable, side)
         openHandles.add(handle)
         dialog.setOnDismissListener {
             handler.removeCallbacks(autoCloseRunnable)
