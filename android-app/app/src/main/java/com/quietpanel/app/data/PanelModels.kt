@@ -83,8 +83,14 @@ data class VoiceResult(
     val turnId: String = "",
     val labBrain: String = "",
     val labStt: String = "",
-    val labFallback: Boolean = false
+    val labFallback: Boolean = false,
+    /** which answer of the running conversation this is (1 = first), and how many are possible; 0 = old server */
+    val talkLevel: Int = 0,
+    val talkMax: Int = 0
 )
+
+/** Answer of the server check for the wake word. [rest] = what was said after the name. */
+data class WakeCheck(val wake: Boolean, val rest: String)
 
 data class LabOption(
     val id: String,

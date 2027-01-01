@@ -64,6 +64,7 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val lightsExecutor = Executors.newSingleThreadExecutor()
     private val voiceExecutor = Executors.newSingleThreadExecutor()
+    private val wakeExecutor = Executors.newSingleThreadExecutor()
     private val transitExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val throttleLock = Any()
@@ -72,6 +73,8 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
     private val throttleArmedKeys = mutableSetOf<String>()
     private val throttleRunnables = mutableMapOf<String, Runnable>()
     private val slowClient = client.newBuilder().readTimeout(90, TimeUnit.SECONDS).writeTimeout(30, TimeUnit.SECONDS).build()
+    /** the wake word check must be quick or not at all */
+    private val wakeClient = client.newBuilder().callTimeout(3, TimeUnit.SECONDS).build()
     private val failoverClient = client.newBuilder().connectTimeout(5, TimeUnit.SECONDS).build()
     private val geoClient = client.newBuilder().callTimeout(4, TimeUnit.SECONDS).readTimeout(4, TimeUnit.SECONDS).build()
     @Volatile
@@ -745,6 +748,7 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
         if (!resp.isSuccessful) return VoiceResult("", "", null, "", 0, o.optString("error", "HTTP ${resp.code}"))
         val ms = o.optJSONObject("ms")
         val lab = o.optJSONObject("lab")
+        val talk = o.optJSONObject("talk")
         return VoiceResult(
             heard = o.optString("heard", ""),
             reply = o.optString("reply", ""),
@@ -760,11 +764,14 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
             turnId = o.optString("turn_id", ""),
             labBrain = lab?.optString("brain", "") ?: "",
             labStt = lab?.optString("stt", "") ?: "",
-            labFallback = lab?.optBoolean("fallback", false) ?: false
+            labFallback = lab?.optBoolean("fallback", false) ?: false,
+            talkLevel = talk?.optInt("level", 0) ?: 0,
+            talkMax = talk?.optInt("max", 0) ?: 0
         )
     }
 
-    fun sendVoiceAsync(wav: ByteArray, callback: (VoiceResult) -> Unit) {
+    /** src = how listening started: wake, tap, wave or followup */
+    fun sendVoiceAsync(wav: ByteArray, src: String = "", callback: (VoiceResult) -> Unit) {
         val baseUrl = normalizeUrl(prefs.serverUrl)
         if (baseUrl.isEmpty()) {
             callback(VoiceResult("", "", null, "", 0, "Polaris not configured")); return
@@ -773,7 +780,7 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
             try {
                 val body = wav.toRequestBody("audio/wav".toMediaType())
                 val req = Request.Builder()
-                    .url("$baseUrl/api/panel/voice?device_id=" + enc(prefs.deviceId) + "&lang=" + enc(prefs.language))
+                    .url("$baseUrl/api/panel/voice?device_id=" + enc(prefs.deviceId) + "&lang=" + enc(prefs.language) + (if (src.isNotBlank()) "&src=" + enc(src) else ""))
                     .post(body)
                     .build()
                 slowClient.newCall(req).execute().use { resp -> callback(parseVoice(resp)) }
@@ -784,12 +791,12 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
     }
 
     /** Same pipeline as voice, but with text (used for the morning briefing). */
-    fun sendTextAsync(text: String, speak: Boolean = true, sttSrc: String = "", callback: (VoiceResult) -> Unit) {
+    fun sendTextAsync(text: String, speak: Boolean = true, sttSrc: String = "", src: String = "", callback: (VoiceResult) -> Unit) {
         val baseUrl = normalizeUrl(prefs.serverUrl)
         if (baseUrl.isEmpty()) { callback(VoiceResult("", "", null, "", 0, "Polaris not configured")); return }
         voiceExecutor.execute {
             try {
-                val srcParam = if (sttSrc.isNotBlank()) "&stt_src=" + enc(sttSrc) else ""
+                val srcParam = (if (sttSrc.isNotBlank()) "&stt_src=" + enc(sttSrc) else "") + (if (src.isNotBlank()) "&src=" + enc(src) else "")
                 val url = "$baseUrl/api/panel/voice/text?speak=" + (if (speak) "1" else "0") + "&q=" + enc(text) + "&device_id=" + enc(prefs.deviceId) + "&lang=" + enc(prefs.language) + srcParam
                 slowClient.newCall(Request.Builder().url(url).build()).execute().use { resp -> callback(parseVoice(resp)) }
             } catch (e: Exception) {
@@ -937,6 +944,37 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
             } catch (_: Exception) {
                 callback(false)
             }
+        }
+    }
+
+    /**
+     * Unsure wake word: the server listens to the short clip once more.
+     * callback(null) = server not reachable, too old, or too slow. Then the panel stays silent.
+     */
+    fun checkWakeAsync(meta: JSONObject, wav: ByteArray, keepAudio: Boolean, callback: (WakeCheck?) -> Unit) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        if (baseUrl.isEmpty()) { callback(null); return }
+        wakeExecutor.execute {
+            val res = try {
+                val payload = JSONObject(meta.toString())
+                    .put("keep_audio", keepAudio && !prefs.experimentOff)
+                    .put("audio_b64", Base64.encodeToString(wav, Base64.NO_WRAP))
+                val req = Request.Builder()
+                    .url("$baseUrl/api/panel/voice/wake-check?device_id=" + enc(prefs.deviceId))
+                    .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+                wakeClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) null
+                    else {
+                        val o = JSONObject(resp.body?.string().orEmpty())
+                        WakeCheck(o.optBoolean("wake", false), o.optString("rest", "").trim())
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w("QP", "checkWakeAsync failed: ${e.message}")
+                null
+            }
+            callback(res)
         }
     }
 
@@ -1828,6 +1866,7 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
         ioExecutor.shutdownNow()
         lightsExecutor.shutdownNow()
         voiceExecutor.shutdownNow()
+        wakeExecutor.shutdownNow()
         transitExecutor.shutdownNow()
     }
 

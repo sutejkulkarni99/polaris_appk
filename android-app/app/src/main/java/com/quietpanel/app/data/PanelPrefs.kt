@@ -133,6 +133,11 @@ class PanelPrefs(context: Context) {
         get() = prefs.getBoolean("follow_up", true)
         set(v) = prefs.edit().putBoolean("follow_up", v).apply()
 
+    /** Voice figure on this panel: pip, radio, astro, bloom or off */
+    var avatar: String
+        get() = prefs.getString("avatar", "pip") ?: "pip"
+        set(v) = prefs.edit().putString("avatar", v).apply()
+
     // ---- v2.2: transit board window (hours, local). start == end -> off; 0..24 -> all day ----
     var transitStartHour: Int
         get() = prefs.getInt("transit_start_h", 6).coerceIn(0, 24)
@@ -640,7 +645,8 @@ class PanelPrefs(context: Context) {
             "clock_style" to ProfileType.STRING,
             "accent_theme" to ProfileType.STRING,
             "lcd_anti_retention" to ProfileType.BOOL,
-            "pinned_action_id" to ProfileType.STRING
+            "pinned_action_id" to ProfileType.STRING,
+            "avatar" to ProfileType.STRING
         )
 
         val PROFILE_KEYS: List<String> = PROFILE_KEY_TYPES.keys.toList()

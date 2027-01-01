@@ -23,7 +23,8 @@ import kotlin.math.sqrt
 /**
  * On-device keyword spotting with Vosk (offline).
  * Hardened in v2.8.0:
- *  - Strict 2-word wake grammar: ["hey polaris", "ok polaris", "hallo polaris", "[unk]"]
+ *  - Two steps since v4.4.0: a clear, separate "hey polaris" wakes at once. Everything less clear (quiet voice,
+ *    name and question in one breath, TV in the background) goes to Polaris as a short clip and is checked there.
  *  - Adaptive PCM RMS energy gate (noise floor EMA + 1.2 s rolling peak)
  *  - Sensitivity profiles ("low" / "normal" / "high") with double-partial/final gate in strict mode
  *  - Post-TTS / post-session suppress guard + immediate recognizer reset on trigger
@@ -35,14 +36,26 @@ class VoskEngine(
     private val onWake: () -> Unit,
     private val onCommand: (String) -> Unit,
     private val onWakeDetail: (JSONObject, ByteArray?) -> Unit = { _, _ -> },
-    private val shouldCaptureAudio: () -> Boolean = { false }
+    private val shouldCaptureAudio: () -> Boolean = { false },
+    /** unsure wake word: short clip for the check by Polaris */
+    private val onWakeMaybe: (JSONObject, ByteArray) -> Unit = { _, _ -> },
+    /** very likely the wake word, but the speaker is still talking */
+    private val onWakeHint: () -> Unit = {}
 ) {
     private data class SensitivityProfile(
         val minRms: Double,
         val snrFactor: Double,
         val minWordConf: Double,
-        val wakeCooldownMs: Long
+        val wakeCooldownMs: Long,
+        /** word confidence from which Polaris is asked to check */
+        val maybeConf: Double
     )
+
+    /** The wake phrase somewhere in a sentence. Seconds count from the last reset of the recognizer. */
+    private class MaybeWake(val phrase: String, val c0: Double, val c1: Double, val fromSec: Double, val toSec: Double, val words: Int)
+
+    /** A maybe-call: wait until the speaker stops, so that "Hey Polaris, turn off the light" is complete. */
+    private class Pending(val meta: JSONObject, val fromSample: Long, var top: Double, var quiet: Int)
 
     companion object {
         private const val ASSET_DIR = "vosk-model"
@@ -50,13 +63,19 @@ class VoskEngine(
         private const val CHUNK_SAMPLES = 640 // 40 ms at 16 kHz
         private const val PEAK_WINDOW_MS = 1200L
         private const val RING_SIZE = 32
+        private const val PRE_SECONDS = 8 // kept in memory only
+        private const val MAYBE_MIN_RMS = 140.0
+        private const val MAYBE_MAX_SEC = 7
+        private const val QUIET_CHUNKS = 16 // 0.64 s of silence = the speaker has finished
+        private const val MAYBE_PAUSE_MS = 1500L
 
+        // every word must be in the vocabulary of the model ("hallo" is not, it was ignored)
         private const val GRAMMAR_WAKE =
-            """["hey polaris", "ok polaris", "hallo polaris", "polaris", "hey paris", "hey harris", "hey clarice", "hey lars", "hey police", "solaris", "polar", "polish", "paris", "hilarious", "hey", "okay", "hello", "[unk]"]"""
+            """["hey polaris", "ok polaris", "okay polaris", "hello polaris", "hi polaris", "polaris", "hey paris", "hey harris", "hey clarice", "hey lars", "hey police", "solaris", "polar", "polish", "paris", "hilarious", "hey", "okay", "hello", "[unk]"]"""
         private const val GRAMMAR_RING =
-            """["hey polaris", "ok polaris", "hallo polaris", "stop", "cancel", "snooze", "polaris", "hey paris", "hey harris", "solaris", "polar", "paris", "hey", "okay", "[unk]"]"""
+            """["hey polaris", "ok polaris", "okay polaris", "hello polaris", "hi polaris", "stop", "cancel", "snooze", "polaris", "hey paris", "hey harris", "solaris", "polar", "paris", "hey", "okay", "[unk]"]"""
 
-        private val WAKE_PHRASES = setOf("hey polaris", "ok polaris", "hallo polaris")
+        private val WAKE_PHRASES = setOf("hey polaris", "ok polaris", "okay polaris", "hello polaris", "hi polaris")
         private val RING_COMMANDS = setOf("stop", "cancel", "snooze")
         private val WHITESPACE_RX = Regex("\\s+")
 
@@ -79,7 +98,7 @@ class VoskEngine(
     @Volatile private var lastWakeTriggerMs = 0L
     @Volatile private var lastCommandTriggerMs = 0L
     @Volatile private var pendingReset = false
-    @Volatile private var lastCandidate: JSONObject? = null
+    private var lastMaybeMs = 0L
     @Volatile private var lastExtractC0 = 0.0
     @Volatile private var lastExtractC1 = 0.0
     @Volatile private var lastExtractFloor = 0.0
@@ -225,9 +244,11 @@ class VoskEngine(
             val ringTimes = LongArray(RING_SIZE)
             val ringRms = DoubleArray(RING_SIZE)
             var ringIdx = 0
-            val pre = ShortArray(SAMPLE_RATE * 2)
+            val pre = ShortArray(SAMPLE_RATE * PRE_SECONDS)
             var preIdx = 0
             var preFilled = false
+            var totalSamples = 0L
+            var pending: Pending? = null
 
             try {
                 audioRecord.startRecording()
@@ -235,14 +256,12 @@ class VoskEngine(
                     val n = audioRecord.read(chunk, 0, chunk.size)
                     if (n <= 0) continue
 
-                    if (shouldCaptureAudio()) {
-                        for (i in 0 until n) {
-                            pre[preIdx] = chunk[i]
-                            preIdx++
-                            if (preIdx >= pre.size) {
-                                preIdx = 0
-                                preFilled = true
-                            }
+                    for (i in 0 until n) {
+                        pre[preIdx] = chunk[i]
+                        preIdx++
+                        if (preIdx >= pre.size) {
+                            preIdx = 0
+                            preFilled = true
                         }
                     }
 
@@ -281,6 +300,24 @@ class VoskEngine(
                         }
                     }
 
+                    totalSamples += n
+                    val open = pending
+                    if (open != null) {
+                        if (rms > open.top) open.top = rms
+                        open.quiet = if (rms < quietLimit(noiseFloorRms, open.top)) open.quiet + 1 else 0
+                        if (open.quiet >= QUIET_CHUNKS || totalSamples - open.fromSample >= MAYBE_MAX_SEC * SAMPLE_RATE) {
+                            pending = null
+                            val sec = ((totalSamples - open.fromSample) / SAMPLE_RATE.toDouble()).coerceIn(1.0, PRE_SECONDS.toDouble())
+                            val wav = snapshotWav(pre, preIdx, preFilled, sec)
+                            try {
+                                rec.reset()
+                            } catch (_: Exception) {
+                            }
+                            main.post { onWakeMaybe(open.meta, wav) }
+                        }
+                        continue
+                    }
+
                     val finalized = rec.acceptWaveForm(chunk, n)
                     if (finalized) {
                         val resJson = rec.result
@@ -307,9 +344,8 @@ class VoskEngine(
                                 .put("peak_rms", peakRmsLast1200Ms)
                                 .put("noise_rms", noiseFloorRms)
                                 .put("ts", System.currentTimeMillis())
-                            val wav = if (shouldCaptureAudio()) snapshotWav(pre, preIdx, preFilled) else null
+                            val wav = if (shouldCaptureAudio()) snapshotWav(pre, preIdx, preFilled, 2.0) else null
                             val metaCopy = JSONObject(meta.toString())
-                            lastCandidate = null
                             try {
                                 rec.reset()
                             } catch (_: Exception) {
@@ -317,19 +353,20 @@ class VoskEngine(
                             main.post { onWakeDetail(metaCopy, wav) }
                             main.post { onWake() }
                         } else {
-                            val cand = lastCandidate
-                            if (cand != null && now - lastNearMissReportMs >= 30_000L) {
-                                lastNearMissReportMs = now
-                                lastCandidate = null
-                                val candCopy = JSONObject(cand.toString())
-                                    .put("peak_rms", peakRmsLast1200Ms)
-                                    .put("noise_rms", noiseFloorRms)
-                                    .put("ts", System.currentTimeMillis())
-                                    .put("outcome", "near_miss")
-                                val wav = if (shouldCaptureAudio()) snapshotWav(pre, preIdx, preFilled) else null
-                                main.post { onWakeDetail(candCopy, wav) }
-                            } else {
-                                lastCandidate = null
+                            val m = findMaybeWake(resJson)
+                            val meta = if (m != null) checkMaybeWake(m, now, peakRmsLast1200Ms, noiseFloorRms) else null
+                            if (m != null && meta != null) {
+                                if (meta.optString("event") == "check") {
+                                    var quiet = 0 // silence so far, newest piece first
+                                    while (quiet < RING_SIZE && ringRms[(ringIdx - 1 - quiet + 2 * RING_SIZE) % RING_SIZE] < quietLimit(noiseFloorRms, peakRmsLast1200Ms)) quiet++
+                                    // the recognizer closes a sentence about half a second after the last word
+                                    val back = ((m.toSec - m.fromSec + 0.75) * SAMPLE_RATE).toLong()
+                                    pending = Pending(meta, (totalSamples - back).coerceAtLeast(0L), peakRmsLast1200Ms, quiet)
+                                    if (quiet < QUIET_CHUNKS && minOf(m.c0, m.c1) >= 0.85) main.post { onWakeHint() }
+                                } else {
+                                    val wav = if (shouldCaptureAudio()) snapshotWav(pre, preIdx, preFilled, 3.0) else null
+                                    main.post { onWakeDetail(meta, wav) }
+                                }
                             }
                         }
                     }
@@ -372,19 +409,22 @@ class VoskEngine(
             minRms = 350.0,
             snrFactor = 1.6,
             minWordConf = 0.65,
-            wakeCooldownMs = 1800L
+            wakeCooldownMs = 1800L,
+            maybeConf = 0.3
         )
         "normal" -> SensitivityProfile(
-            minRms = 600.0,
+            minRms = 500.0,
             snrFactor = 2.0,
             minWordConf = 0.75,
-            wakeCooldownMs = 2500L
+            wakeCooldownMs = 2500L,
+            maybeConf = 0.45
         )
         else -> SensitivityProfile(
-            minRms = 900.0,
+            minRms = 700.0,
             snrFactor = 2.6,
             minWordConf = 0.85,
-            wakeCooldownMs = 3500L
+            wakeCooldownMs = 3500L,
+            maybeConf = 0.6
         )
     }
 
@@ -404,8 +444,51 @@ class VoskEngine(
         return true
     }
 
-    private fun snapshotWav(pre: ShortArray, idx: Int, filled: Boolean): ByteArray {
-        val count = if (filled) pre.size else idx
+    private fun findMaybeWake(json: String?): MaybeWake? {
+        val arr = try { JSONObject(json.orEmpty()).optJSONArray("result") } catch (_: Exception) { null } ?: return null
+        for (i in 0 until arr.length() - 1) {
+            val a = arr.optJSONObject(i) ?: continue
+            val b = arr.optJSONObject(i + 1) ?: continue
+            val phrase = (a.optString("word", "") + " " + b.optString("word", "")).lowercase(Locale.US)
+            if (phrase !in WAKE_PHRASES) continue
+            val last = arr.optJSONObject(arr.length() - 1) ?: b
+            return MaybeWake(phrase, a.optDouble("conf", 0.0), b.optDouble("conf", 0.0), a.optDouble("start", 0.0), last.optDouble("end", 0.0), arr.length())
+        }
+        return null
+    }
+
+    private fun quietLimit(noiseRms: Double, topRms: Double): Double = maxOf(noiseRms * 1.8, topRms * 0.2)
+
+    /** Not clear enough to wake at once. event = "check" (ask Polaris) or "near_miss" (only report it); null = nothing. */
+    private fun checkMaybeWake(m: MaybeWake, now: Long, peakRms: Double, noiseRms: Double): JSONObject? {
+        if (ringingMode) return null
+        val profile = profileFor(sensitivityProvider())
+        val loud = peakRms >= maxOf(MAYBE_MIN_RMS, noiseRms * 1.5)
+        val clear = minOf(m.c0, m.c1) >= profile.maybeConf
+        val free = now >= suppressWakeUntilMs && now - lastWakeTriggerMs >= MAYBE_PAUSE_MS && now - lastMaybeMs >= MAYBE_PAUSE_MS
+        val meta = JSONObject()
+            .put("event", "near_miss")
+            .put("phrase", m.phrase)
+            .put("conf", JSONArray().put(m.c0).put(m.c1))
+            .put("floor", profile.maybeConf)
+            .put("sensitivity", sensitivityProvider())
+            .put("peak_rms", peakRms)
+            .put("noise_rms", noiseRms)
+            .put("words", m.words)
+            .put("ts", System.currentTimeMillis())
+        if (!free) return null
+        if (loud && clear) {
+            lastMaybeMs = now
+            return meta.put("event", "check")
+        }
+        if (now - lastNearMissReportMs < 10_000L) return null
+        lastNearMissReportMs = now
+        return meta.put("outcome", "near_miss").put("reason", if (!loud) "quiet" else "unsure")
+    }
+
+    /** the last [seconds] of sound as a WAV file */
+    private fun snapshotWav(pre: ShortArray, idx: Int, filled: Boolean, seconds: Double): ByteArray {
+        val count = minOf(if (filled) pre.size else idx, (seconds * SAMPLE_RATE).toInt())
         val dataSize = count * 2
         val totalSize = 44 + dataSize
         val out = ByteArray(totalSize)
@@ -439,21 +522,14 @@ class VoskEngine(
         putIntLE(40, dataSize)
 
         var p = 44
-        if (filled) {
-            for (i in idx until pre.size) {
-                putShortLE(p, pre[i].toInt())
-                p += 2
-            }
-        }
-        for (i in 0 until idx) {
-            putShortLE(p, pre[i].toInt())
+        for (k in 0 until count) {
+            putShortLE(p, pre[(idx - count + k + pre.size) % pre.size].toInt())
             p += 2
         }
         return out
     }
 
     private fun extractExactWakePhrase(json: String?): String? {
-        lastCandidate = null
         if (json.isNullOrBlank()) return null
         val o = try {
             JSONObject(json)
@@ -483,15 +559,7 @@ class VoskEngine(
         if (word0 != tokens[0] || word1 != tokens[1]) return null
         val c0 = w0.optDouble("conf", 0.0)
         val c1 = w1.optDouble("conf", 0.0)
-        if (c0 < floor || c1 < floor) {
-            lastCandidate = JSONObject()
-                .put("event", "near_miss")
-                .put("phrase", raw)
-                .put("conf", JSONArray().put(c0).put(c1))
-                .put("floor", floor)
-                .put("sensitivity", sensitivityProvider())
-            return null
-        }
+        if (c0 < floor || c1 < floor) return null
 
         val t0 = w0.optDouble("start", -1.0)
         val w1Start = w1.optDouble("start", -1.0)

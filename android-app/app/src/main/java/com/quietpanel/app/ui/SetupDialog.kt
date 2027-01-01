@@ -79,6 +79,7 @@ class SetupDialog(
         var step = 0
         var selectedLang = prefs.language
         var selectedMode = prefs.mode
+        var selectedAvatar = prefs.avatar
         var selectedDisplayMode = prefs.displayMode
         var serverUrl = prefs.serverUrl.ifBlank { PanelPrefs.BUILTIN_URLS.first() }
         var deviceId = PairDialog.defaultDeviceName(prefs)
@@ -562,6 +563,7 @@ class SetupDialog(
                     }
                     syncUseMode()
                     hubCard.addView(useModeRow)
+                    hubCard.addView(AvatarPicker.row(activity, selectedAvatar) { selectedAvatar = it })
                     stepBody.addView(hubCard)
 
                     val errTv = TextView(activity).apply {
@@ -975,6 +977,7 @@ class SetupDialog(
                             }
                             prefs.displayMode = selectedDisplayMode
                             prefs.shareWakeAudio = (prefs.effectiveMode == "dev")
+                            prefs.avatar = selectedAvatar
                             prefs.fixedPosition = fixedPos
                             prefs.useLocation = true
                             prefs.walkPace = selectedPace

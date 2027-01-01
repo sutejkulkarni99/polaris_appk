@@ -11,8 +11,8 @@ android {
         applicationId = "com.quietpanel.app"
         minSdk = 28
         targetSdk = 34
-        versionCode = 18
-        versionName = "4.3.0"
+        versionCode = 19
+        versionName = "4.4.0"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }

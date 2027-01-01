@@ -88,4 +88,8 @@
     <string name="routine_screen_clock">Uhr</string>
     <string name="routine_screen_slideshow">Diashow</string>
     <string name="polaris_not_reachable">Polaris nicht erreichbar</string>
+    <string name="avatar_title">Sprachfigur</string>
+    <string name="avatar_off">Aus</string>
+    <string name="talk_new">Neue Frage</string>
+    <string name="talk_dots">Antwort %1$d von %2$d in diesem Gespräch</string>
 </resources>

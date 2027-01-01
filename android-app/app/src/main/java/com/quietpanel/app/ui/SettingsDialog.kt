@@ -370,6 +370,8 @@ class SettingsDialog(
             options = listOf("Strict" to "low", "Normal" to "normal", "High" to "high"),
             initial = selectedSensitivity
         ) { selectedSensitivity = it })
+        var selectedAvatar = prefs.avatar
+        secVoice.addView(AvatarPicker.row(context, selectedAvatar) { selectedAvatar = it })
         val swVoice = sw("Voice assistant (microphone on)", prefs.voiceEnabled)
         val swWakeWord = sw("Listen for wake word: Hey Polaris" + if (wakeStatus.isNotBlank()) " ($wakeStatus)" else "", prefs.wakeWordEnabled)
         val swVoiceSleep = sw("Wake word off during deep sleep", prefs.voiceMuteInSleep)
@@ -1046,6 +1048,7 @@ class SettingsDialog(
             val leaveChanged = newChecklist != prefs.leaveChecklist || leaveDelay != prefs.leaveDelayMin
             prefs.language = selectedLang
             prefs.wakeSensitivity = selectedSensitivity
+            prefs.avatar = selectedAvatar
             prefs.voiceEnabled = swVoice.isChecked
             prefs.wakeWordEnabled = swWakeWord.isChecked
             prefs.voiceMuteInSleep = swVoiceSleep.isChecked
