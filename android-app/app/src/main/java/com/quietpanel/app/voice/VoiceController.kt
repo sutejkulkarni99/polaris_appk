@@ -603,7 +603,7 @@ class VoiceController(
             decided = true
             if (state != State.THINKING) return
             val topic = if (followUp && SystemClock.elapsedRealtime() - quickAtMs < 60_000L) quickTopic else ""
-            val a = if (text.isNullOrBlank()) null else QuickRules.handle(text, topic, keeper.timerCount())
+            val a = if (text.isNullOrBlank()) null else QuickRules.handle(text, topic, keeper.timerCount(), online = isPolarisOnline())
             if (a != null) { onQuick(text.orEmpty(), a, ms, src, wav); return }
             quickTopic = ""
             if (!isPolarisOnline()) lastHeardLocal = text.orEmpty()
@@ -678,7 +678,7 @@ class VoiceController(
         syncWake()
         listenSource = source
         turnNo++
-        if (source == "wake" && earOn) QuickRules.handle(q, "", keeper.timerCount())?.let { onQuick(q, it, 0, source, null); return }
+        if (source == "wake" && earOn) QuickRules.handle(q, "", keeper.timerCount(), online = isPolarisOnline())?.let { onQuick(q, it, 0, source, null); return }
         repository.sendTextAsync(q, speak = !useLocalTts, src = source) { res -> main.post { onResult(res) } }
     }
 

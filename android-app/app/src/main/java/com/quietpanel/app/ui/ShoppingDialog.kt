@@ -1,5 +1,6 @@
 package com.quietpanel.app.ui
 
+import android.app.AlertDialog
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Paint
@@ -16,8 +17,10 @@ import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.PopupMenu
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.ContextCompat
@@ -50,6 +53,12 @@ class ShoppingDialog(
     private val currentItems = mutableListOf<ShoppingItem>()
     private var legacyMode: Boolean = prefs.panelToken.isBlank()
     private var shopState: ShopState? = null
+
+    /** null = all shops together, empty = items without a shop, else the name of one shop */
+    private var shopFilter: String? = null
+    private lateinit var chipScroll: HorizontalScrollView
+    private lateinit var chipRow: LinearLayout
+    private lateinit var addField: EditText
 
     private val autoRefreshRunnable = object : Runnable {
         override fun run() {
@@ -106,7 +115,7 @@ class ShoppingDialog(
             }
         }
         val editItem = EditText(context).apply {
-            hint = "Add item (e.g. Milk)"
+            hint = context.getString(R.string.shop_add_hint)
             textSize = 13.5f
             setSingleLine(true)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
@@ -116,6 +125,7 @@ class ShoppingDialog(
             setBackgroundResource(R.drawable.bg_dialog_input)
             setPadding(dp(12), 0, dp(12), 0)
         }
+        addField = editItem
         fun submitAdd() {
             val raw = editItem.text.toString().trim()
             if (raw.isEmpty()) {
@@ -127,13 +137,14 @@ class ShoppingDialog(
             sheet.armAutoClose()
 
             if (!legacyMode) {
-                repository.shopAddAsync(raw) { _, err ->
+                repository.shopAddAsync(raw, shopFilter.orEmpty()) { _, question, err ->
                     mainHandler.post {
                         if (activeSheet == null) return@post
                         if (err != null) {
                             Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
                         } else {
                             loadShop(ignoreThrottle = true)
+                            if (question.isNotBlank()) askAboutShop(question)
                         }
                     }
                 }
@@ -189,6 +200,23 @@ class ShoppingDialog(
         addRow.addView(micBtn, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(6) })
         addRow.addView(addBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)))
         sheet.container.addView(addRow)
+
+        // All | one button for every shop that has something | Any shop
+        chipRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        chipScroll = HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            visibility = View.GONE
+            addView(chipRow)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        }
+        sheet.container.addView(chipScroll)
 
         emptyTv = TextView(context).apply {
             text = "Loading shopping list…"
@@ -291,7 +319,8 @@ class ShoppingDialog(
             remaining == total -> "$total items"
             else -> "$remaining of $total items"
         }
-        subtitleTv.text = if (errHint.isNotBlank()) "$base · $errHint" else base
+        val shop = shopFilter?.let { it.ifEmpty { context.getString(R.string.shop_any) } }
+        subtitleTv.text = listOfNotNull(shop, base, errHint.ifBlank { null }).joinToString(" · ")
     }
 
     private fun syncEmptyState(message: String? = null) {
@@ -365,6 +394,7 @@ class ShoppingDialog(
             context = context,
             repository = repository,
             initialShops = state.markets,
+            knownShops = state.known,
             onSaved = {
                 activeSheet?.armAutoClose()
                 loadShop(ignoreThrottle = true)
@@ -393,7 +423,84 @@ class ShoppingDialog(
         ).show()
     }
 
+    /** What the buttons show: shop -> number of items. On a trip the items are already sorted into the shops of the trip. */
+    private fun shopCounts(state: ShopState): List<Pair<String, Int>> =
+        if (state.trip != null) state.groups.map { it.market to it.items.size }.filter { it.second > 0 }
+        else state.shops.map { s -> s to state.items.count { it.market == s } }.filter { it.second > 0 } +
+            listOf("" to state.items.count { it.market.isBlank() }).filter { it.second > 0 }
+
+    private fun renderChips(state: ShopState) {
+        val counts = shopCounts(state)
+        chipRow.removeAllViews()
+        if (shopFilter != null && counts.none { it.first == shopFilter }) shopFilter = null
+        if (state.trip == null && state.shops.isEmpty() || counts.isEmpty()) {
+            shopFilter = null
+            chipScroll.visibility = View.GONE
+        } else {
+            chipScroll.visibility = View.VISIBLE
+            val all = listOf<Pair<String?, Int>>(null to counts.sumOf { it.second }) + counts
+            all.forEach { (shop, n) ->
+                val name = when (shop) { null -> context.getString(R.string.shop_all); "" -> context.getString(R.string.shop_any); else -> shop }
+                val chip = PanelSheet.pill(context, "$name  $n", active = shop == shopFilter) {
+                    activeSheet?.armAutoClose()
+                    shopFilter = shop
+                    shopState?.let { renderShopState(it) }
+                }.apply { setPadding(dp(14), 0, dp(14), 0) }
+                chipRow.addView(chip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(36)).apply { marginEnd = dp(8) })
+            }
+        }
+        val f = shopFilter
+        addField.hint = if (f.isNullOrEmpty()) context.getString(R.string.shop_add_hint) else context.getString(R.string.shop_add_for, f)
+    }
+
+    /** "Should I save Bakery as a new shop?" The item is already on the list, so nothing is lost without an answer. */
+    private fun askAboutShop(question: String) {
+        if (activeSheet == null) return
+        activeSheet?.armAutoClose()
+        // "Added bread from the bakery. Should I save ...?" -> only the question
+        val q = question.split(Regex("(?<=[.!]) ")).last()
+        fun answer(say: String) = repository.shopAnswerAsync(say) { reply, next, err ->
+            mainHandler.post {
+                if (activeSheet == null) return@post
+                if (err != null) Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                else if (next.isNotBlank()) askAboutShop(next)
+                else {
+                    if (reply.isNotBlank()) Toast.makeText(context, reply, Toast.LENGTH_SHORT).show()
+                    loadShop(ignoreThrottle = true)
+                }
+            }
+        }
+        AlertDialog.Builder(context)
+            .setMessage(q)
+            .setPositiveButton(R.string.shop_yes) { _, _ -> answer("yes") }
+            .setNegativeButton(R.string.shop_no) { _, _ -> answer("no") }
+            .show()
+    }
+
+    /** Long press on an item: put it on the list of another shop. */
+    private fun chooseShop(anchor: View, uid: String, now: String) {
+        val state = shopState ?: return
+        activeSheet?.armAutoClose()
+        val names = (state.markets + state.shops).distinct()
+        PopupMenu(context, anchor).apply {
+            names.forEachIndexed { i, s -> menu.add(0, i + 1, i, if (s == now) "✓  $s" else s) }
+            menu.add(0, 0, names.size, (if (now.isBlank()) "✓  " else "") + context.getString(R.string.shop_any))
+            setOnMenuItemClickListener { mi ->
+                val to = names.getOrElse(mi.itemId - 1) { "" }
+                if (to != now) repository.shopMoveAsync(uid, to) { ok, err ->
+                    mainHandler.post {
+                        if (activeSheet == null) return@post
+                        if (ok) loadShop(ignoreThrottle = true)
+                        else Toast.makeText(context, err ?: "Update failed", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                true
+            }
+        }.show()
+    }
+
     private fun renderShopState(state: ShopState) {
+        renderChips(state)
         footerRow.removeAllViews()
         footerRow.visibility = View.VISIBLE
 
@@ -421,8 +528,8 @@ class ShoppingDialog(
 
             shopContent.visibility = View.GONE
             currentItems.clear()
-            state.items.forEach { it ->
-                currentItems.add(ShoppingItem(id = it.uid, name = it.text, completed = false))
+            state.items.filter { shopFilter == null || it.market == shopFilter }.forEach { it ->
+                currentItems.add(ShoppingItem(id = it.uid, name = it.text, completed = false, market = it.market))
             }
             adapter.notifyDataSetChanged()
             syncEmptyState()
@@ -449,7 +556,8 @@ class ShoppingDialog(
 
         recyclerView.visibility = View.GONE
         shopContent.removeAllViews()
-        val totalGrouped = state.groups.sumOf { it.items.size }
+        val groups = state.groups.filter { shopFilter == null || it.market == shopFilter }
+        val totalGrouped = groups.sumOf { it.items.size }
         val trip = state.trip
         subtitleTv.text = "${trip.date} · $totalGrouped items"
 
@@ -464,7 +572,7 @@ class ShoppingDialog(
             }
         }
 
-        if (state.groups.isEmpty() || totalGrouped == 0) {
+        if (groups.isEmpty() || totalGrouped == 0) {
             if (state.warn.isEmpty()) {
                 emptyTv.text = "Shopping list is empty."
                 emptyTv.visibility = View.VISIBLE
@@ -478,9 +586,9 @@ class ShoppingDialog(
         emptyTv.visibility = View.GONE
         shopContent.visibility = View.VISIBLE
 
-        state.groups.forEachIndexed { groupIdx, group ->
+        groups.forEachIndexed { groupIdx, group ->
             shopContent.addView(TextView(context).apply {
-                text = "${groupIdx + 1}. ${group.market}"
+                text = if (shopFilter == null) "${groupIdx + 1}. ${group.market}" else group.market
                 textSize = 13.5f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(col(R.color.fg_primary))
@@ -560,6 +668,7 @@ class ShoppingDialog(
                         }
                     }
                 }
+                row.setOnLongClickListener { v -> chooseShop(v, item.uid, item.market); true }
                 shopContent.addView(row)
             }
         }
@@ -571,7 +680,8 @@ class ShoppingDialog(
             val row: LinearLayout,
             val box: FrameLayout,
             val checkIcon: ImageView,
-            val label: TextView
+            val label: TextView,
+            val shopTag: TextView
         ) : RecyclerView.ViewHolder(row)
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
@@ -612,7 +722,14 @@ class ShoppingDialog(
             }
             row.addView(box)
             row.addView(tv)
-            return VH(row, box, checkIcon, tv)
+            val tag = TextView(context).apply {
+                textSize = 11.5f
+                maxLines = 1
+                setTextColor(col(R.color.fg_muted))
+                setPadding(dp(10), 0, 0, 0)
+            }
+            row.addView(tag)
+            return VH(row, box, checkIcon, tv, tag)
         }
 
         override fun getItemCount(): Int = currentItems.size
@@ -621,6 +738,14 @@ class ShoppingDialog(
             val item = currentItems[position]
             holder.label.text = item.name
             applyItemStyle(holder.box, holder.checkIcon, holder.label, item.completed)
+            // the shop is only written next to the item where items of several shops are mixed
+            holder.shopTag.text = item.market
+            holder.shopTag.visibility = if (shopFilter == null && item.market.isNotBlank()) View.VISIBLE else View.GONE
+            if (legacyMode) holder.row.setOnLongClickListener(null)
+            else holder.row.setOnLongClickListener { v ->
+                currentItems.getOrNull(holder.bindingAdapterPosition)?.let { chooseShop(v, it.id, it.market) }
+                true
+            }
 
             holder.row.setOnClickListener { v ->
                 val idx = holder.bindingAdapterPosition

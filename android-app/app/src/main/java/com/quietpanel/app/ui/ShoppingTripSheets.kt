@@ -230,6 +230,7 @@ class MyShopsDialog(
     private val context: Context,
     private val repository: PanelRepository,
     private val initialShops: List<String>,
+    private val knownShops: List<String>,
     private val onSaved: (List<String>) -> Unit,
     private val onDismissed: () -> Unit = {}
 ) {
@@ -262,7 +263,7 @@ class MyShopsDialog(
             )
         )
 
-        val selected = initialShops.filter { it in ShopState.ALLOWED_SHOPS }.distinct().take(6).toMutableList()
+        val selected = initialShops.distinct().take(6).toMutableList()
 
         val selectedCard = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -340,7 +341,7 @@ class MyShopsDialog(
             }
 
             poolCard.removeAllViews()
-            val remaining = ShopState.ALLOWED_SHOPS.filter { it !in selected }
+            val remaining = (knownShops + initialShops).distinct().filter { it !in selected }
             if (remaining.isEmpty()) {
                 poolCard.addView(TextView(context).apply {
                     text = "All shops selected"

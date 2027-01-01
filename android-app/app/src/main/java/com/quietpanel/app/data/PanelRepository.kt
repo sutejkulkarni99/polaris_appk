@@ -1326,20 +1326,21 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
         }
     }
 
-    fun shopAddAsync(text: String, callback: (List<String>?, String?) -> Unit) {
+    /** [market] = the shop chosen on the screen; a shop inside the text ("milk from Rewe") counts more */
+    fun shopAddAsync(text: String, market: String = "", callback: (added: List<String>?, question: String, err: String?) -> Unit) {
         val baseUrl = normalizeUrl(prefs.serverUrl)
         if (baseUrl.isEmpty() || prefs.panelToken.isBlank()) {
-            callback(null, "Not linked"); return
+            callback(null, "", "Not linked"); return
         }
         ioExecutor.execute {
             try {
-                val body = JSONObject().put("text", text.trim())
+                val body = JSONObject().put("text", text.trim()).put("market", market).put("can_ask", true)
                     .toString().toRequestBody("application/json; charset=utf-8".toMediaType())
                 val req = Request.Builder().url("$baseUrl/api/panel/shop/add").post(body).build()
                 client.newCall(req).execute().use { resp ->
                     val o = try { JSONObject(resp.body?.string().orEmpty()) } catch (_: Exception) { JSONObject() }
                     if (!resp.isSuccessful) {
-                        callback(null, o.optString("error").ifBlank { "HTTP ${resp.code}" })
+                        callback(null, "", o.optString("error").ifBlank { "HTTP ${resp.code}" })
                         return@execute
                     }
                     val arr = o.optJSONArray("added")
@@ -1348,10 +1349,10 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
                         val s = arr.optString(i, "").trim()
                         if (s.isNotBlank()) added.add(s)
                     }
-                    callback(added, null)
+                    callback(added, o.optString("ask"), null)
                 }
             } catch (e: Exception) {
-                callback(null, e.message ?: "Add failed")
+                callback(null, "", e.message ?: "Add failed")
             }
         }
     }
@@ -1373,6 +1374,50 @@ class PanelRepository(context: Context, private val prefs: PanelPrefs) {
                 }
             } catch (e: Exception) {
                 callback(false, e.message ?: "Update failed")
+            }
+        }
+    }
+
+    /** Puts an item on the list of another shop, empty = any shop. */
+    fun shopMoveAsync(uid: String, market: String, callback: (Boolean, String?) -> Unit) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        if (baseUrl.isEmpty() || prefs.panelToken.isBlank()) {
+            callback(false, "Not linked"); return
+        }
+        ioExecutor.execute {
+            try {
+                val body = JSONObject().put("uid", uid).put("market", market)
+                    .toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+                val req = Request.Builder().url("$baseUrl/api/panel/shop/shop").post(body).build()
+                client.newCall(req).execute().use { resp ->
+                    val o = try { JSONObject(resp.body?.string().orEmpty()) } catch (_: Exception) { JSONObject() }
+                    if (resp.isSuccessful) callback(o.optBoolean("ok", true), null)
+                    else callback(false, o.optString("error").ifBlank { "HTTP ${resp.code}" })
+                }
+            } catch (e: Exception) {
+                callback(false, e.message ?: "Update failed")
+            }
+        }
+    }
+
+    /** Answer to a question about a shop that is not in the record yet. [callback] gets a second question, if there is one. */
+    fun shopAnswerAsync(text: String, callback: (reply: String, question: String, err: String?) -> Unit) {
+        val baseUrl = normalizeUrl(prefs.serverUrl)
+        if (baseUrl.isEmpty() || prefs.panelToken.isBlank()) {
+            callback("", "", "Not linked"); return
+        }
+        ioExecutor.execute {
+            try {
+                val body = JSONObject().put("text", text)
+                    .toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+                val req = Request.Builder().url("$baseUrl/api/panel/shop/answer").post(body).build()
+                client.newCall(req).execute().use { resp ->
+                    val o = try { JSONObject(resp.body?.string().orEmpty()) } catch (_: Exception) { JSONObject() }
+                    if (resp.isSuccessful) callback(o.optString("reply"), o.optString("ask"), null)
+                    else callback("", "", o.optString("error").ifBlank { "HTTP ${resp.code}" })
+                }
+            } catch (e: Exception) {
+                callback("", "", e.message ?: "Update failed")
             }
         }
     }

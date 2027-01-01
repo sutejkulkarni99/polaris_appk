@@ -42,6 +42,12 @@
     <string name="account_signed_in">Signed in as %1$s (%2$s)</string>
     <string name="account_relink">Re-link</string>
     <string name="mode_admin_set">Mode: %1$s (set by admin)</string>
+    <string name="shop_all">All</string>
+    <string name="shop_any">Any shop</string>
+    <string name="shop_add_hint">Add item (e.g. milk from Rewe)</string>
+    <string name="shop_add_for">Add for %1$s</string>
+    <string name="shop_yes">Yes</string>
+    <string name="shop_no">No</string>
     <string name="shop_plan_trip">Plan trip</string>
     <string name="shop_clear_trip">Clear trip</string>
     <string name="shop_my_shops">My shops</string>

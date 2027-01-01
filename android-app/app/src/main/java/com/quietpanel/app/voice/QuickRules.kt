@@ -17,13 +17,14 @@ object QuickRules {
         object TimerQuery : Op()
         data class ShopAdd(val text: String) : Op()
     }
+
     data class Answer(val topic: String, val reply: String, val op: Op? = null, val end: Boolean = false)
 
-    /** [topic] = what the last answer of the panel was about (only while the talk is still open), [timers] = running timers */
-    fun handle(heard: String, topic: String = "", timers: Int = 0, now: Calendar = Calendar.getInstance()): Answer? {
+    /** [topic] = what the last answer of the panel was about (only while the talk is still open), [timers] = running timers, [online] = Polaris can be asked */
+    fun handle(heard: String, topic: String = "", timers: Int = 0, now: Calendar = Calendar.getInstance(), online: Boolean = false): Answer? {
         val t = clean(heard)
         if (t.isBlank() || t.length > 160) return null
-        return timer(t, timers) ?: clock(t, now) ?: sum(t) ?: shopping(t, topic) ?: closing(t, topic)
+        return timer(t, timers) ?: clock(t, now) ?: sum(t) ?: shopping(t, topic, online) ?: closing(t, topic)
     }
 
     fun clean(heard: String): String {
@@ -170,14 +171,17 @@ object QuickRules {
         val s = raw.trim().trim(',').trim().replace(Regex("(^|, ?(?:and )?| and )(?:some|the|my) "), "$1")
         if (s.isBlank() || s.length > 90 || UNSURE.containsMatchIn(s)) return null
         val parts = s.split(Regex(",| and ")).map { it.trim() }.filter { it.isNotBlank() }
-        if (parts.isEmpty() || parts.size > 8 || parts.any { it.split(' ').size > 5 }) return null
+        if (parts.isEmpty() || parts.size > 8 || parts.any { it.split(' ').size > 7 || Regex("^(?:from|at|for|to|in|on|of)\\b").containsMatchIn(it) }) return null
         return s
     }
     private fun spoken(s: String): String {
         val p = s.split(Regex("\\s*,\\s*(?:and )?")).filter { it.isNotBlank() }
         return if (p.size > 1) p.dropLast(1).joinToString(", ") + " and " + p.last() else s
     }
-    private fun shopping(t: String, topic: String): Answer? {
+    /** "milk from rewe": Polaris hears German shop names better and knows the shops, so it gets these sentences while it is there. */
+    private val SHOP = Regex("\\b(?:from|at|for|bei|von)\\b")
+    private fun shopping(t: String, topic: String, online: Boolean): Answer? {
+        if (online && topic != "shopping" && SHOP.containsMatchIn(t)) return null
         // taking something off the list stays with Polaris: only Polaris knows what is on it
         (ADD.find(t) ?: ADD2.find(t))?.let { m -> val i = items(m.groupValues[1]) ?: return null; return Answer("shopping", "Added ${spoken(i)} to your shopping list.", Op.ShopAdd(i)) }
         if (topic == "shopping") MORE.find(t)?.let { m -> val i = items(m.groupValues[1]) ?: return null; return Answer("shopping", "Added ${spoken(i)} too.", Op.ShopAdd(i)) }

@@ -150,3 +150,9 @@
 - Every request to summary, voice, routines and home carries `X-Lamps` (state of the lamps, or "?" when they are not in this Wi-Fi). Polaris answers with orders in `X-Lamp-Do`, the panel carries them out. Do not remove the interceptor in `PanelRepository.kt`.
 - The Tapo login is typed on the panel. Only a derived key is kept, encrypted with the Android Keystore. It must never go into the profile backup, a log or a request.
 - Settings: new group "Lamps".
+
+## 4.7.0 (code 23)
+- Shopping list with shops: buttons All / every shop with at least one item / Any shop (`ShoppingDialog.kt`). Long press on an item puts it on the list of another shop.
+- Shop names are not in the app any more. They come from Polaris (`known` and `shops` in `/api/panel/shop`).
+- A shop that Polaris does not know: `/api/panel/shop/add` with `can_ask` answers with a question (`ask`), the answer goes to `/api/panel/shop/answer`.
+- `QuickRules.kt`: sentences with "from/at/for ..." go to Polaris while it is there, because it knows the shops.

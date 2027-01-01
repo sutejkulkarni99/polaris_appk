@@ -293,13 +293,17 @@ data class HomeBackResult(
 data class ShoppingItem(
     val id: String,
     val name: String,
-    val completed: Boolean = false
+    val completed: Boolean = false,
+    /** Shop this item belongs to, empty = any shop */
+    val market: String = ""
 )
 
 data class ShopItem(
     val uid: String,
     val text: String,
-    val why: String = ""
+    val why: String = "",
+    /** Shop this item belongs to, empty = any shop */
+    val market: String = ""
 )
 
 data class ShopTrip(
@@ -321,25 +325,12 @@ data class ShopState(
     val markets: List<String>,
     val trip: ShopTrip?,
     val groups: List<ShopGroup>,
-    val warn: List<String>
-) {
-    companion object {
-        val ALLOWED_SHOPS = listOf(
-            "Aldi Süd",
-            "Aldi Nord",
-            "Lidl",
-            "Kaufland",
-            "Rewe",
-            "Edeka",
-            "Netto",
-            "Penny",
-            "Norma",
-            "dm",
-            "Rossmann",
-            "Müller"
-        )
-    }
-}
+    val warn: List<String>,
+    /** Shops that have at least one item, in the order of "My shops" */
+    val shops: List<String> = emptyList(),
+    /** Every shop Polaris knows: the big German names and the ones added here or by voice */
+    val known: List<String> = emptyList()
+)
 
 object PanelJsonParser {
 
@@ -463,7 +454,7 @@ object PanelJsonParser {
                 val uid = it.optString("uid", "").trim()
                 val text = it.optString("text", "").trim()
                 if (text.isNotBlank()) {
-                    items.add(ShopItem(uid = uid.ifBlank { text }, text = text, why = it.optString("why", "").trim()))
+                    items.add(ShopItem(uid = uid.ifBlank { text }, text = text, why = it.optString("why", "").trim(), market = it.optString("market", "").trim()))
                 }
             }
         }
@@ -509,7 +500,7 @@ object PanelJsonParser {
                         val uid = io.optString("uid", "").trim()
                         val text = io.optString("text", "").trim()
                         if (text.isNotBlank()) {
-                            gItems.add(ShopItem(uid = uid.ifBlank { text }, text = text, why = io.optString("why", "").trim()))
+                            gItems.add(ShopItem(uid = uid.ifBlank { text }, text = text, why = io.optString("why", "").trim(), market = io.optString("market", "").trim()))
                         }
                     }
                 }
@@ -528,7 +519,19 @@ object PanelJsonParser {
             }
         }
 
+        val shops = mutableListOf<String>()
+        o.optJSONArray("shops")?.let { arr ->
+            for (i in 0 until arr.length()) arr.optJSONObject(i)?.optString("market", "")?.trim()?.takeIf { it.isNotBlank() }?.let { shops.add(it) }
+        }
+
+        val known = mutableListOf<String>()
+        o.optJSONArray("known")?.let { arr ->
+            for (i in 0 until arr.length()) arr.optString(i, "").trim().takeIf { it.isNotBlank() }?.let { known.add(it) }
+        }
+
         return ShopState(
+            shops = shops,
+            known = known,
             user = o.optString("user", "").trim(),
             entity = o.optString("entity", "").trim(),
             items = items,

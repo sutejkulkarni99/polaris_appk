@@ -952,6 +952,7 @@ class MainActivity : AppCompatActivity() {
                 context = this,
                 repository = repository,
                 initialShops = initial,
+                knownShops = repository.lastShopState?.known.orEmpty(),
                 onSaved = {
                     onDialogClosed()
                     repository.fetchShopAsync(ignoreThrottle = true) { _, _, _ ->
